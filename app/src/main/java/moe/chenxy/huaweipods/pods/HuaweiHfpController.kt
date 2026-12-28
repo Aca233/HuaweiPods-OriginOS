@@ -4,14 +4,17 @@ import moe.chenxy.huaweipods.broadcast.sendHeadsetAppBroadcast
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import java.util.UUID
@@ -22,11 +25,18 @@ import moe.chenxy.huaweipods.BottomPopupAutoShowPolicy
 import moe.chenxy.huaweipods.BottomPopupSessions
 import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.config.LowLatencyPrefs
+import moe.chenxy.huaweipods.hook.ColorOsAudioRoutePolicyTracker
+import moe.chenxy.huaweipods.hook.ColorOsBluetoothWearGateHook
 import moe.chenxy.huaweipods.hook.ColorOsSystemBatteryBridge
+import moe.chenxy.huaweipods.hook.AudioRouteDecision
+import moe.chenxy.huaweipods.hook.AudioRouteGateInput
 import moe.chenxy.huaweipods.hook.Log
+import moe.chenxy.huaweipods.hook.WearMediaCommand
+import moe.chenxy.huaweipods.hook.WearRemoveMediaAction
 import moe.chenxy.huaweipods.platform.RomFamily
 import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
 import moe.chenxy.huaweipods.smartaudio.OfficialImageIdentityBridge
+import moe.chenxy.huaweipods.utils.MediaControl
 import moe.chenxy.huaweipods.utils.miuiStrongToast.MiuiStrongToastUtil
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.BatteryParams
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
@@ -56,6 +66,9 @@ object HuaweiHfpController {
     private const val DEVICE_INFO_REFRESH_MIN_INTERVAL_MS = 60_000L
     private const val LOW_LATENCY_AUTO_APPLY_DELAY_MS = 2_500L
     private const val WEAR_DETECTION_CONFIRM_DELAY_MS = 300L
+    private const val WEAR_AND_LOCK_POLL_INTERVAL_MS = 1_500L
+    private const val LOCK_POLL_EVERY_N_TICKS = 4
+    private const val WEAR_RESUME_PLAY_DELAY_MS = 300L
     private const val LOW_LATENCY_AUTO_APPLY_RETRY_DELAY_MS = 2_500L
     private const val LOW_LATENCY_AUTO_APPLY_MAX_ATTEMPTS = 2
     private const val FREEBUDS3_SNAPSHOT_TTL_MS = 10 * 60_000L
@@ -76,6 +89,24 @@ object HuaweiHfpController {
     /** 耳机主动上报的整体入耳状态；null 表示本次会话尚未收到。 */
     @Volatile
     private var currentInEar: Boolean? = null
+    @Volatile
+    private var currentWornCount: Int? = null
+    @Volatile
+    private var live2B25Confirmed = false
+    @Volatile
+    private var wearDetectionEnabled: Boolean? = null
+    @Volatile
+    private var currentDualDevices: List<HuaweiDualDeviceEntry> = emptyList()
+    @Volatile
+    private var currentLockState: HuaweiConnectionLockState? = null
+    @Volatile
+    private var currentLockedToOtherDevice = false
+    private val audioRoutePolicyTracker = ColorOsAudioRoutePolicyTracker()
+    private var wearPollActive = false
+    private var wearPollInFlight = false
+    private var wearPollTickCount = 0
+    private var lockPollInFlight = false
+    private var dualDeviceRequestInFlight = false
     @Volatile
     private var currentAnc = HuaweiAncState(NoiseControlMode.UNKNOWN)
     @Volatile
@@ -165,12 +196,55 @@ object HuaweiHfpController {
         } else {
             BACKGROUND_BATTERY_REFRESH_INTERVAL_MS
         }
-    private var screenOnReceiverRegistered = false
-    /** 亮屏时向耳机读取一次电量，解锁后系统界面看到的是当前电量而不是旧缓存。 */
-    private val screenOnReceiver = object : BroadcastReceiver() {
+    private var screenStateReceiverRegistered = false
+    /** 亮屏恢复电量与实时佩戴/锁定状态轮询；熄屏且无媒体/通话时暂停轮询以省电。 */
+    private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != Intent.ACTION_SCREEN_ON) return
-            if (device != null) requestPrivateBattery()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> {
+                    if (device != null) {
+                        requestPrivateBattery()
+                        updateWearAndLockPolling()
+                        if (isColorOs && live2B25Confirmed && wearDetectionEnabled == true) {
+                            requestLiveInEarStatus()
+                        }
+                        if (isColorOs && HuaweiDualDeviceController.supportsConnectionLock(sessionRoute)) {
+                            requestConnectionLockState()
+                        }
+                    }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (isColorOs && !shouldKeepWearPollAlive()) {
+                        stopWearAndLockPolling()
+                    }
+                }
+            }
+        }
+    }
+    private val wearAndLockPollRunnable = object : Runnable {
+        override fun run() {
+            if (!wearPollActive || !isColorOs || device == null) {
+                stopWearAndLockPolling()
+                return
+            }
+            if (!shouldKeepWearPollAlive()) {
+                stopWearAndLockPolling()
+                return
+            }
+            if (live2B25Confirmed && wearDetectionEnabled == true && !wearPollInFlight) {
+                requestLiveInEarStatus()
+            }
+            if (
+                HuaweiDualDeviceController.supportsConnectionLock(sessionRoute) &&
+                wearPollTickCount % LOCK_POLL_EVERY_N_TICKS == 0 &&
+                !lockPollInFlight
+            ) {
+                requestConnectionLockState()
+            }
+            wearPollTickCount++
+            if (wearPollActive) {
+                mainHandler.postDelayed(this, WEAR_AND_LOCK_POLL_INTERVAL_MS)
+            }
         }
     }
     private var backgroundBatteryRefreshActive = false
@@ -188,15 +262,18 @@ object HuaweiHfpController {
 
     fun closeForHotReload() {
         backgroundBatteryRefreshActive = false
+        wearPollActive = false
         mainHandler.removeCallbacksAndMessages(null)
         FreeClipControlHost.reset()
         cancelPendingSmartAudioSpatialWrite()
         cancelPendingSmartAudioAudioQuery()
         cancelAutoLowLatency()
+        ColorOsBluetoothWearGateHook.clearDevice(device?.address)
         synchronized(sessionStateLock) {
             sessionGeneration++
             lowLatencyWritePolicy.resetSession()
             freeClip2AudioStateTracker.reset()
+            audioRoutePolicyTracker.reset()
         }
         val receiverContext = context
         if (receiverRegistered && receiverContext != null) {
@@ -208,16 +285,26 @@ object HuaweiHfpController {
                 }
         }
         receiverRegistered = false
-        if (screenOnReceiverRegistered && receiverContext != null) {
-            runCatching { receiverContext.unregisterReceiver(screenOnReceiver) }
+        if (screenStateReceiverRegistered && receiverContext != null) {
+            runCatching { receiverContext.unregisterReceiver(screenStateReceiver) }
         }
-        screenOnReceiverRegistered = false
+        screenStateReceiverRegistered = false
         HuaweiL2capAncController.disconnect(device)
         context = null
         device = null
         sessionRoute = HuaweiDeviceRoute.UNSUPPORTED
         currentBattery = null
         currentInEar = null
+        currentWornCount = null
+        live2B25Confirmed = false
+        wearDetectionEnabled = null
+        currentDualDevices = emptyList()
+        currentLockState = null
+        currentLockedToOtherDevice = false
+        wearPollInFlight = false
+        wearPollTickCount = 0
+        lockPollInFlight = false
+        dualDeviceRequestInFlight = false
         currentAnc = HuaweiAncState(NoiseControlMode.UNKNOWN)
         currentSpatialMode = null
         spatial7iPendingUntil = 0L
@@ -439,6 +526,18 @@ object HuaweiHfpController {
                     if (!targetsCurrentSession(receivedIntent, requireAddress = false)) return
                     requestWearDetectionState()
                 }
+                HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_REFRESH -> {
+                    if (!targetsCurrentSession(receivedIntent, requireAddress = false)) return
+                    requestDualDeviceSnapshot(force = true)
+                }
+                HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_LOCK_SET -> {
+                    if (!targetsCurrentSession(receivedIntent, requireAddress = true)) return
+                    val targetId = receivedIntent.getStringExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_TARGET_ID)
+                        ?.takeIf(String::isNotBlank) ?: return
+                    if (!receivedIntent.hasExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_LOCK)) return
+                    val lock = receivedIntent.getBooleanExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_LOCK, false)
+                    setDualDeviceConnectionLock(targetId, lock)
+                }
                 HuaweiPodsAction.ACTION_HUAWEI_LEGACY_DEBUG_SEND -> {
                     if (!targetsCurrentSession(receivedIntent, requireAddress = true)) return
                     if (BuildConfig.DEBUG) sendLegacyDebugHex(receivedIntent.getStringExtra("hex").orEmpty())
@@ -533,6 +632,17 @@ object HuaweiHfpController {
         if (route == HuaweiDeviceRoute.HUAWEI_FREEBUDS6I) {
             requestHuaweiEqualizerState(force = true)
         }
+        if (isColorOs && HuaweiWearDetectionController.supports(route)) {
+            if (HuaweiWearDetectionController.supportsDefaultLiveInEarPolling(route)) {
+                live2B25Confirmed = true
+            }
+            requestWearDetectionState()
+            requestLiveInEarStatus()
+        }
+        if (isColorOs && HuaweiDualDeviceController.supportsConnectionLock(route)) {
+            requestConnectionLockState()
+        }
+        updateWearAndLockPolling()
     }
 
     internal fun audioSessionAddress(): String? = synchronized(sessionStateLock) { device?.address }
@@ -552,6 +662,8 @@ object HuaweiHfpController {
                 )
             }
             stopBackgroundBatteryRefresh()
+            stopWearAndLockPolling()
+            ColorOsBluetoothWearGateHook.clearDevice(device.address)
             ColorOsSystemBatteryBridge.clear(context, device)
             MiuiStrongToastUtil.cancelPodsNotificationByMiuiBt(context, device)
             sendAppBroadcast(HuaweiPodsAction.ACTION_PODS_DISCONNECTED) {
@@ -563,6 +675,17 @@ object HuaweiHfpController {
             currentBattery = null
             currentBatteryIsCached = false
             currentInEar = null
+            currentWornCount = null
+            live2B25Confirmed = false
+            wearDetectionEnabled = null
+            currentDualDevices = emptyList()
+            currentLockState = null
+            currentLockedToOtherDevice = false
+            wearPollInFlight = false
+            wearPollTickCount = 0
+            lockPollInFlight = false
+            dualDeviceRequestInFlight = false
+            audioRoutePolicyTracker.reset()
             currentAnc = HuaweiAncState(NoiseControlMode.UNKNOWN)
             currentAncIsCached = false
             currentAncLevel = 0
@@ -2296,8 +2419,302 @@ object HuaweiHfpController {
                 Log.w(TAG, "Huawei wear-detection state unavailable device=$requestedAddress")
                 return@requestRawPacketOnce
             }
+            wearDetectionEnabled = enabled
+            updateWearAndLockPolling()
+            applyColorOsAudioRoutePolicy()
             sendWearDetectionState(enabled, writeSuccess = writeExpected?.let { it == enabled })
             Log.i(TAG, "Huawei wear-detection state confirmed enabled=$enabled device=$requestedAddress")
+        }
+    }
+
+    private fun shouldKeepWearPollAlive(): Boolean {
+        val currentContext = context ?: return false
+        val interactive = runCatching {
+            currentContext.getSystemService(PowerManager::class.java)?.isInteractive == true
+        }.getOrDefault(false)
+        if (interactive) return true
+        val audioActive = runCatching {
+            val audio = currentContext.getSystemService(AudioManager::class.java)
+            audio?.isMusicActive == true ||
+                (audio?.mode ?: AudioManager.MODE_NORMAL) != AudioManager.MODE_NORMAL
+        }.getOrDefault(false)
+        return audioActive
+    }
+
+    private fun updateWearAndLockPolling() {
+        val currentRoute = sessionRoute
+        val needsWearPoll = live2B25Confirmed && wearDetectionEnabled == true
+        val needsLockPoll = HuaweiDualDeviceController.supportsConnectionLock(currentRoute)
+        val shouldPoll = isColorOs && device != null && (needsWearPoll || needsLockPoll) && shouldKeepWearPollAlive()
+        if (!shouldPoll) {
+            stopWearAndLockPolling()
+            return
+        }
+        if (wearPollActive) return
+        wearPollActive = true
+        wearPollTickCount = 0
+        mainHandler.removeCallbacks(wearAndLockPollRunnable)
+        mainHandler.postDelayed(wearAndLockPollRunnable, WEAR_AND_LOCK_POLL_INTERVAL_MS)
+    }
+
+    private fun stopWearAndLockPolling() {
+        wearPollActive = false
+        wearPollInFlight = false
+        lockPollInFlight = false
+        mainHandler.removeCallbacks(wearAndLockPollRunnable)
+    }
+
+    private fun requestLiveInEarStatus() {
+        val currentContext = context ?: return
+        val currentDevice = device ?: return
+        val requestedRoute = sessionRoute
+        if (!HuaweiWearDetectionController.supports(requestedRoute) || wearPollInFlight) return
+        val requestedAddress = currentDevice.address
+        val requestedGeneration = sessionGeneration
+        wearPollInFlight = true
+        HuaweiL2capAncController.requestInEarStatus(
+            context = currentContext,
+            device = currentDevice,
+            route = requestedRoute,
+            onStatus = { status ->
+                if (!isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                    return@requestInEarStatus
+                }
+                if (status != null) {
+                    updateInEarStatus(status)
+                }
+            },
+            onComplete = {
+                if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                    wearPollInFlight = false
+                }
+            },
+        )
+    }
+
+    private fun requestConnectionLockState() {
+        val currentContext = context ?: return
+        val currentDevice = device ?: return
+        val requestedRoute = sessionRoute
+        if (!HuaweiDualDeviceController.supportsConnectionLock(requestedRoute) || lockPollInFlight) return
+        val requestedAddress = currentDevice.address
+        val requestedGeneration = sessionGeneration
+        lockPollInFlight = true
+        HuaweiL2capAncController.requestConnectionLockState(
+            context = currentContext,
+            device = currentDevice,
+            route = requestedRoute,
+            onState = { lockState ->
+                if (!isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                    return@requestConnectionLockState
+                }
+                if (lockState != null) {
+                    updateConnectionLockState(lockState, broadcastAlways = false)
+                }
+            },
+            onComplete = {
+                if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                    lockPollInFlight = false
+                }
+            },
+        )
+    }
+
+    private fun requestDualDeviceSnapshot(force: Boolean = false) {
+        val currentContext = context ?: return
+        val currentDevice = device ?: return
+        val requestedRoute = sessionRoute
+        if (!HuaweiDualDeviceController.supportsConnectionLock(requestedRoute)) return
+        if (dualDeviceRequestInFlight && !force) return
+        val requestedAddress = currentDevice.address
+        val requestedGeneration = sessionGeneration
+        dualDeviceRequestInFlight = true
+        HuaweiL2capAncController.requestDualDeviceSnapshot(
+            context = currentContext,
+            device = currentDevice,
+            route = requestedRoute,
+            onResult = { devices, lockState ->
+                if (!isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                    return@requestDualDeviceSnapshot
+                }
+                if (devices.isNotEmpty()) {
+                    currentDualDevices = devices
+                }
+                if (lockState != null) {
+                    updateConnectionLockState(lockState, broadcastAlways = true)
+                } else {
+                    sendDualDeviceState(writeSuccess = null, lockConfirmed = false)
+                }
+            },
+            onComplete = {
+                if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                    dualDeviceRequestInFlight = false
+                }
+            },
+        )
+    }
+
+    private fun setDualDeviceConnectionLock(targetId: String, lock: Boolean) {
+        val currentContext = context ?: return
+        val currentDevice = device ?: return
+        val requestedRoute = sessionRoute
+        if (!HuaweiDualDeviceController.supportsConnectionLock(requestedRoute)) return
+        val normalizedTarget = HuaweiDualDeviceController.normalizeMac(targetId) ?: run {
+            sendDualDeviceState(writeSuccess = false, lockConfirmed = false)
+            return
+        }
+        val requestedAddress = currentDevice.address
+        val requestedGeneration = sessionGeneration
+        var callbackHandled = false
+        HuaweiL2capAncController.setConnectionLock(
+            context = currentContext,
+            device = currentDevice,
+            route = requestedRoute,
+            deviceId = normalizedTarget,
+            lock = lock,
+            onState = { lockState ->
+                if (!isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                    return@setConnectionLock
+                }
+                callbackHandled = true
+                if (lockState == null) {
+                    Log.w(TAG, "Connection lock readback unavailable target=$normalizedTarget lock=$lock")
+                    sendDualDeviceState(writeSuccess = false, lockConfirmed = false)
+                    return@setConnectionLock
+                }
+                val confirmed = if (lock) {
+                    lockState.locked && lockState.deviceId.equals(normalizedTarget, ignoreCase = true)
+                } else {
+                    !lockState.locked || !lockState.deviceId.equals(normalizedTarget, ignoreCase = true)
+                }
+                updateConnectionLockState(lockState, broadcastAlways = false)
+                sendDualDeviceState(writeSuccess = confirmed, lockConfirmed = true)
+                Log.i(
+                    TAG,
+                    "Connection lock updated target=$normalizedTarget requested=$lock confirmed=$confirmed state=$lockState",
+                )
+            },
+            onComplete = { success ->
+                if (!success && !callbackHandled && isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                    sendDualDeviceState(writeSuccess = false, lockConfirmed = false)
+                }
+            },
+        )
+    }
+
+    private fun updateConnectionLockState(
+        lockState: HuaweiConnectionLockState,
+        broadcastAlways: Boolean,
+    ) {
+        val currentContext = context ?: return
+        val localMac = ColorOsBluetoothWearGateHook.resolveLocalBluetoothAddress(currentContext)
+        val localName = runCatching {
+            currentContext.getSystemService(BluetoothManager::class.java)?.adapter?.name
+        }.getOrNull()
+        val lockedToOther = HuaweiDualDeviceController.isLockedToOtherDevice(
+            lockState = lockState,
+            localBluetoothAddress = localMac,
+            devices = currentDualDevices,
+            localDeviceName = localName,
+        )
+        val changed = currentLockState != lockState || currentLockedToOtherDevice != lockedToOther
+        currentLockState = lockState
+        currentLockedToOtherDevice = lockedToOther
+        if (changed) {
+            Log.i(
+                TAG,
+                "Connection lock state changed locked=${lockState.locked} deviceId=${lockState.deviceId} lockedToOther=$lockedToOther",
+            )
+            applyColorOsAudioRoutePolicy()
+        }
+        if (changed || broadcastAlways) {
+            sendDualDeviceState(writeSuccess = null, lockConfirmed = true)
+        }
+    }
+
+    private fun sendDualDeviceState(writeSuccess: Boolean?, lockConfirmed: Boolean) {
+        val currentContext = context ?: return
+        val localMac = ColorOsBluetoothWearGateHook.resolveLocalBluetoothAddress(currentContext)
+        val localName = runCatching {
+            currentContext.getSystemService(BluetoothManager::class.java)?.adapter?.name
+        }.getOrNull()
+        val annotated = HuaweiDualDeviceController.annotateDevices(
+            devices = currentDualDevices,
+            lockState = currentLockState,
+            localBluetoothAddress = localMac,
+            localDeviceName = localName,
+        )
+        val ids = ArrayList(annotated.map { it.deviceId })
+        val names = ArrayList(annotated.map { it.name })
+        val connected = BooleanArray(annotated.size) { annotated[it].connected }
+        val isLocal = BooleanArray(annotated.size) { annotated[it].isLocalDevice }
+        val lockedId = currentLockState?.takeIf { it.locked }?.deviceId
+        sendAppBroadcast(HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_CHANGED) {
+            putStringArrayListExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_IDS, ids)
+            putStringArrayListExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_NAMES, names)
+            putExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_CONNECTED, connected)
+            putExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_IS_LOCAL, isLocal)
+            lockedId?.let { putExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_LOCKED_ID, it) }
+            putExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_LOCK_CONFIRMED, lockConfirmed)
+            writeSuccess?.let {
+                putExtra(HuaweiPodsAction.EXTRA_DUAL_DEVICE_WRITE_SUCCESS, it)
+            }
+        }
+    }
+
+    private fun applyColorOsAudioRoutePolicy() {
+        if (!isColorOs) return
+        val currentContext = context ?: return
+        val currentDevice = device ?: return
+        val action = WearRemoveMediaAction.fromPrefValue(ConfigManager.wearRemoveMediaAction())
+        val isPlaying = MediaControl.isMusicActive(currentContext)
+        val transition = audioRoutePolicyTracker.evaluate(
+            input = AudioRouteGateInput(
+                wearDetectionEnabled = wearDetectionEnabled == true,
+                wornCount = currentWornCount,
+                lockedToOtherDevice = currentLockedToOtherDevice,
+                wearRemoveAction = action,
+            ),
+            isMusicActive = isPlaying,
+        )
+        if (transition.decisionChanged) {
+            when (transition.decision) {
+                AudioRouteDecision.ROUTE_TO_PHONE_SEAMLESS ->
+                    ColorOsBluetoothWearGateHook.suppressAudioRoute(
+                        currentContext,
+                        currentDevice,
+                        suppressNoisyIntent = true,
+                    )
+                AudioRouteDecision.ROUTE_TO_PHONE_AND_PAUSE ->
+                    ColorOsBluetoothWearGateHook.suppressAudioRoute(
+                        currentContext,
+                        currentDevice,
+                        suppressNoisyIntent = false,
+                    )
+                AudioRouteDecision.ROUTE_TO_EARBUDS ->
+                    ColorOsBluetoothWearGateHook.restoreAudioRoute(
+                        currentContext,
+                        currentDevice,
+                    )
+            }
+        }
+        val requestedGeneration = sessionGeneration
+        val requestedAddress = currentDevice.address
+        val requestedRoute = sessionRoute
+        when (transition.mediaCommand) {
+            WearMediaCommand.PAUSE -> MediaControl.sendPause(currentContext)
+            WearMediaCommand.RESUME -> {
+                if (transition.decisionChanged) {
+                    mainHandler.postDelayed({
+                        if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
+                            MediaControl.sendPlay(currentContext)
+                        }
+                    }, WEAR_RESUME_PLAY_DELAY_MS)
+                } else {
+                    MediaControl.sendPlay(currentContext)
+                }
+            }
+            WearMediaCommand.NONE -> Unit
         }
     }
 
@@ -2613,6 +3030,8 @@ object HuaweiHfpController {
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_HUAWEI_LOW_LATENCY_SET)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_HUAWEI_WEAR_DETECTION_SET)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_HUAWEI_WEAR_DETECTION_REFRESH)
+            addHuaweiPodsAction(HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_REFRESH)
+            addHuaweiPodsAction(HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_LOCK_SET)
             if (BuildConfig.DEBUG) {
                 addHuaweiPodsAction(HuaweiPodsAction.ACTION_HUAWEI_LEGACY_DEBUG_SEND)
             }
@@ -2631,15 +3050,18 @@ object HuaweiHfpController {
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_SMART_AUDIO_FREECLIP2_STATE)
         }, Context.RECEIVER_EXPORTED)
         receiverRegistered = true
-        if (isColorOs && !screenOnReceiverRegistered) {
+        if (isColorOs && !screenStateReceiverRegistered) {
             runCatching {
                 ctx.registerReceiver(
-                    screenOnReceiver,
-                    IntentFilter(Intent.ACTION_SCREEN_ON),
+                    screenStateReceiver,
+                    IntentFilter().apply {
+                        addAction(Intent.ACTION_SCREEN_ON)
+                        addAction(Intent.ACTION_SCREEN_OFF)
+                    },
                     Context.RECEIVER_NOT_EXPORTED,
                 )
-            }.onSuccess { screenOnReceiverRegistered = true }
-                .onFailure { Log.w(TAG, "Screen-on battery refresh unavailable", it) }
+            }.onSuccess { screenStateReceiverRegistered = true }
+                .onFailure { Log.w(TAG, "Screen-state refresh receiver unavailable", it) }
         }
     }
 
@@ -2697,26 +3119,70 @@ object HuaweiHfpController {
         }
     }
 
+    internal fun wearStatusObserver(address: String, route: HuaweiDeviceRoute): ((HuaweiInEarStatus) -> Unit)? {
+        val generation = sessionGeneration
+        if (!isCurrentSession(generation, address, route)) return null
+        return { status ->
+            if (isCurrentSession(generation, address, route)) updateInEarStatus(status)
+        }
+    }
+
+    internal fun connectionLockObserver(address: String, route: HuaweiDeviceRoute): ((HuaweiConnectionLockState) -> Unit)? {
+        if (!HuaweiDualDeviceController.supportsConnectionLock(route)) return null
+        val generation = sessionGeneration
+        if (!isCurrentSession(generation, address, route)) return null
+        return { lockState ->
+            if (isCurrentSession(generation, address, route)) {
+                updateConnectionLockState(lockState, broadcastAlways = false)
+            }
+        }
+    }
+
     internal fun wearObserver(address: String, route: HuaweiDeviceRoute): ((Boolean) -> Unit)? {
         val generation = sessionGeneration
         if (!isCurrentSession(generation, address, route)) return null
         return { worn ->
-            if (isCurrentSession(generation, address, route)) updateInEarState(worn)
+            if (isCurrentSession(generation, address, route)) {
+                updateInEarStatus(
+                    HuaweiInEarStatus(
+                        wornCount = if (worn) 2 else 0,
+                        fromLive2B25 = false,
+                    ),
+                )
+            }
         }
     }
 
-    private fun updateInEarState(inEar: Boolean) {
-        if (currentInEar == inEar) return
-        currentInEar = inEar
-        Log.i(TAG, "Huawei in-ear state changed inEar=$inEar device=${device?.address}")
+    private fun updateInEarStatus(status: HuaweiInEarStatus) {
+        if (status.fromLive2B25) {
+            val newlyConfirmed = !live2B25Confirmed
+            live2B25Confirmed = true
+            if (newlyConfirmed) updateWearAndLockPolling()
+        } else if (live2B25Confirmed) {
+            // Once live 2B25 is supported/confirmed, ignore coarse legacy 2B03 reports.
+            return
+        }
+        val countChanged = currentWornCount != status.wornCount
+        currentWornCount = status.wornCount
+        val inEarChanged = currentInEar != status.inEar
+        currentInEar = status.inEar
+        if (countChanged || inEarChanged) {
+            Log.i(
+                TAG,
+                "Huawei in-ear state updated wornCount=${status.wornCount} inEar=${status.inEar} " +
+                    "live2B25=${status.fromLive2B25} device=${device?.address}",
+            )
+            applyColorOsAudioRoutePolicy()
+        }
+        if (!inEarChanged) return
         val currentContext = context ?: return
         val currentDevice = device ?: return
         val battery = currentBattery?.takeUnless { currentBatteryIsCached } ?: return
-        ColorOsSystemBatteryBridge.publish(currentContext, currentDevice, battery, inEar)
+        ColorOsSystemBatteryBridge.publish(currentContext, currentDevice, battery, status.inEar)
         sendExternalBroadcast(HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED) {
             putExtra("status", battery)
             putBatteryExtras(battery)
-            putExtra("in_ear", inEar)
+            putExtra("in_ear", status.inEar)
         }
     }
 

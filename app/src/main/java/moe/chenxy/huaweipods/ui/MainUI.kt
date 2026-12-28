@@ -231,6 +231,7 @@ internal fun MainUI(
     val l2hcEnabled = remember { mutableStateOf(appConfig.l2hcEnabled) }
     val l2hcBitrateKbps = remember { mutableStateOf(appConfig.l2hcBitrateKbps) }
     val l2hcSampleRate96k = remember { mutableStateOf(appConfig.l2hcSampleRate96k) }
+    val wearRemoveMediaAction = remember { mutableStateOf(appConfig.wearRemoveMediaAction) }
     val earphonePrefs = remember { mutableStateOf(PodImagePrefs.load(prefs)) }
     val checkUpdatesOnLaunch = remember {
         mutableStateOf(lifecyclePrefs.checkUpdatesOnLaunch())
@@ -1373,6 +1374,12 @@ internal fun MainUI(
                                 runCatching { SmartAudioImageCache.resumePending(context.applicationContext) }
                                     .onFailure { error -> Log.w("HuaweiPods-animation", "Unable to prepare official animations", error) }
                             }
+                        },
+                        wearRemoveMediaAction = wearRemoveMediaAction,
+                        onWearRemoveMediaActionChange = {
+                            wearRemoveMediaAction.value = it
+                            ConfigManager.updateWearRemoveMediaAction(prefs, xposedService, it)
+                            broadcastConfigChanged(context, "com.android.bluetooth")
                         },
                         notificationClickAction = notificationClickAction,
                         onNotificationClickActionChange = {

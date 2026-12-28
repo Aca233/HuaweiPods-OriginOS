@@ -148,6 +148,7 @@ object HuaweiL2capAncController {
             description = "battery-query",
             onComplete = onComplete,
             responseWindowMs = 1_500L,
+            allowPiggybacked2B25 = false,
             onResponse = { response ->
                 val battery = HuaweiRfcommResponseParser.parseBattery(
                     response,
@@ -295,6 +296,145 @@ object HuaweiL2capAncController {
         )
     }
 
+    internal fun requestInEarStatus(
+        context: Context,
+        device: BluetoothDevice,
+        route: HuaweiDeviceRoute,
+        onStatus: (HuaweiInEarStatus?) -> Unit,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        val packet = HuaweiWearDetectionController.liveInEarQueryPacket(route) ?: run {
+            notifyComplete(onComplete, false)
+            onStatus(null)
+            return
+        }
+        enqueueWrite(
+            context = context,
+            device = device,
+            route = route,
+            packet = packet,
+            description = "in-ear-2b25-query",
+            keepSocket = true,
+            responseWindowMs = 800L,
+            discardBufferedInput = true,
+            allowPiggybacked2B25 = true,
+            responseComplete = { response ->
+                HuaweiRfcommResponseParser.parseLiveInEarStatus(response) != null
+            },
+            onComplete = onComplete,
+            onResponse = { response ->
+                onStatus(HuaweiRfcommResponseParser.parseLiveInEarStatus(response))
+            },
+        )
+    }
+
+    internal fun requestDualDeviceSnapshot(
+        context: Context,
+        device: BluetoothDevice,
+        route: HuaweiDeviceRoute,
+        onResult: (List<HuaweiDualDeviceEntry>, HuaweiConnectionLockState?) -> Unit,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        if (!HuaweiDualDeviceController.supportsConnectionLock(route)) {
+            notifyComplete(onComplete, false)
+            onResult(emptyList(), null)
+            return
+        }
+        val query = HuaweiDualDeviceController.dualDeviceListQueryPacket() +
+            HuaweiDualDeviceController.connectionLockStateQueryPacket()
+        enqueueWrite(
+            context = context,
+            device = device,
+            route = route,
+            packet = query,
+            description = "dual-device-snapshot-query",
+            keepSocket = true,
+            responseWindowMs = 1_500L,
+            discardBufferedInput = true,
+            responseComplete = { response ->
+                HuaweiDualDeviceController.parseDualDevices(response).isNotEmpty() &&
+                    HuaweiDualDeviceController.parseConnectionLockState(response) != null
+            },
+            onComplete = onComplete,
+            onResponse = { response ->
+                onResult(
+                    HuaweiDualDeviceController.parseDualDevices(response),
+                    HuaweiDualDeviceController.parseConnectionLockState(response),
+                )
+            },
+        )
+    }
+
+    internal fun requestConnectionLockState(
+        context: Context,
+        device: BluetoothDevice,
+        route: HuaweiDeviceRoute,
+        onState: (HuaweiConnectionLockState?) -> Unit,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        if (!HuaweiDualDeviceController.supportsConnectionLock(route)) {
+            notifyComplete(onComplete, false)
+            onState(null)
+            return
+        }
+        enqueueWrite(
+            context = context,
+            device = device,
+            route = route,
+            packet = HuaweiDualDeviceController.connectionLockStateQueryPacket(),
+            description = "connection-lock-state-query",
+            keepSocket = true,
+            responseWindowMs = 800L,
+            discardBufferedInput = true,
+            responseComplete = { response ->
+                HuaweiDualDeviceController.parseConnectionLockState(response) != null
+            },
+            onComplete = onComplete,
+            onResponse = { response ->
+                onState(HuaweiDualDeviceController.parseConnectionLockState(response))
+            },
+        )
+    }
+
+    internal fun setConnectionLock(
+        context: Context,
+        device: BluetoothDevice,
+        route: HuaweiDeviceRoute,
+        deviceId: String,
+        lock: Boolean,
+        onState: (HuaweiConnectionLockState?) -> Unit,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        val writePacket = if (HuaweiDualDeviceController.supportsConnectionLock(route)) {
+            HuaweiDualDeviceController.buildConnectionLockPacket(deviceId, lock)
+        } else {
+            null
+        }
+        if (writePacket == null) {
+            notifyComplete(onComplete, false)
+            onState(null)
+            return
+        }
+        enqueueWrite(
+            context = context,
+            device = device,
+            route = route,
+            packet = HuaweiDualDeviceController.connectionLockStateQueryPacket(),
+            description = "connection-lock-set lock=$lock target=$deviceId",
+            keepSocket = true,
+            responseWindowMs = 1_200L,
+            discardBufferedInput = true,
+            writeBeforeQuery = writePacket,
+            responseComplete = { response ->
+                HuaweiDualDeviceController.parseConnectionLockState(response) != null
+            },
+            onComplete = onComplete,
+            onResponse = { response ->
+                onState(HuaweiDualDeviceController.parseConnectionLockState(response))
+            },
+        )
+    }
+
     fun requestRawPacketOnce(
         context: Context,
         device: BluetoothDevice,
@@ -368,6 +508,7 @@ object HuaweiL2capAncController {
         shouldWrite: () -> Boolean = { true },
         discardBufferedInput: Boolean = false,
         writeBeforeQuery: ByteArray? = null,
+        allowPiggybacked2B25: Boolean = true,
     ) {
         val requestGeneration = transportGeneration.snapshot()
         val appContext = context.applicationContext ?: context
@@ -379,13 +520,40 @@ object HuaweiL2capAncController {
             notifyComplete(onComplete, false)
             return
         }
-        // Unsolicited wear frames share the socket with every query, not just battery reads.
-        val onWear = HuaweiHfpController.wearObserver(device.address, route)
-        fun dispatchWear(bytes: ByteArray) {
-            if (onWear == null) return
-            val worn = HuaweiRfcommResponseParser.parseInEarState(bytes) ?: return
-            mainHandler.post {
-                if (transportGeneration.isCurrent(requestGeneration)) onWear(worn)
+        // Unsolicited wear and connection-lock frames share the socket with every query.
+        val onWearStatus = HuaweiHfpController.wearStatusObserver(device.address, route)
+        val onLockState = HuaweiHfpController.connectionLockObserver(device.address, route)
+        fun dispatchPassiveState(bytes: ByteArray, fromBacklog: Boolean) {
+            if (onWearStatus != null) {
+                val liveStatus = if (allowPiggybacked2B25 && !fromBacklog) {
+                    HuaweiRfcommResponseParser.parseLiveInEarStatus(bytes)
+                } else {
+                    null
+                }
+                val fallbackLegacy = if (liveStatus == null) {
+                    HuaweiRfcommResponseParser.parseInEarState(bytes)?.let { worn ->
+                        HuaweiInEarStatus(
+                            wornCount = if (worn) 2 else 0,
+                            fromLive2B25 = false,
+                        )
+                    }
+                } else {
+                    null
+                }
+                val observed = liveStatus ?: fallbackLegacy
+                if (observed != null) {
+                    mainHandler.post {
+                        if (transportGeneration.isCurrent(requestGeneration)) onWearStatus(observed)
+                    }
+                }
+            }
+            if (onLockState != null) {
+                val lockState = HuaweiDualDeviceController.parseConnectionLockState(bytes)
+                if (lockState != null) {
+                    mainHandler.post {
+                        if (transportGeneration.isCurrent(requestGeneration)) onLockState(lockState)
+                    }
+                }
             }
         }
         logInfo(appContext, "Huawei ANC enqueue $description keepSocket=$keepSocket device=${device.address}")
@@ -426,7 +594,7 @@ object HuaweiL2capAncController {
                             // 查询前丢弃复用连接里积压的旧帧，不能把它们当成本次回读。
                             val input = currentSocket.inputStream
                             val buffer = ByteArray(1_024)
-                            val backlog = if (onWear != null) ByteArrayOutputStream() else null
+                            val backlog = if (onWearStatus != null || onLockState != null) ByteArrayOutputStream() else null
                             var discarded = 0
                             while (input.available() > 0 && discarded < 65_536) {
                                 val count = input.read(buffer, 0, minOf(buffer.size, input.available()))
@@ -436,7 +604,7 @@ object HuaweiL2capAncController {
                             }
                             check(input.available() == 0) { "Huawei response backlog exceeds 64 KiB" }
                             // Never feed buffered replies into the new query's readback.
-                            if (discarded > 0) backlog?.let { dispatchWear(it.toByteArray()) }
+                            if (discarded > 0) backlog?.let { dispatchPassiveState(it.toByteArray(), fromBacklog = true) }
                             if (!shouldWrite()) throw CancellationException("Expired Huawei request before query")
                         }
                         currentSocket.outputStream.write(packet)
@@ -451,7 +619,7 @@ object HuaweiL2capAncController {
                                 responseComplete,
                             )
                             ensureCurrentTransportGeneration(requestGeneration)
-                            dispatchWear(response)
+                            dispatchPassiveState(response, fromBacklog = false)
                             mainHandler.post {
                                 if (transportGeneration.isCurrent(requestGeneration)) {
                                     onResponse(response)

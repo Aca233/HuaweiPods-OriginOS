@@ -53,6 +53,7 @@ open class HookEntry : XposedModule() {
             when (packageName) {
                 "com.android.bluetooth" -> {
                     loadHook("bluetooth-l2hc", L2hcBluetoothHook, classLoader, packageName)
+                    loadHook("bluetooth-wear-gate", ColorOsBluetoothWearGateHook, classLoader, packageName)
                     loadHook("bluetooth-headset-state", HeadsetStateDispatcher, classLoader, packageName)
                     loadHook("bluetooth-hfp-battery", HuaweiHfpBatteryAtHook(), classLoader, packageName)
                     // ColorOS 没有独立的蓝牙 UI 进程，连接弹窗、常驻通知与流体云都由系统蓝牙进程发起。

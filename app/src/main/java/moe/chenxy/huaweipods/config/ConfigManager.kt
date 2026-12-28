@@ -25,6 +25,7 @@ data class AppConfig(
     val l2hcEnabled: Boolean = true,
     val l2hcBitrateKbps: Int = L2hcConstants.BITRATE_ADAPTIVE,
     val l2hcSampleRate96k: Boolean = false,
+    val wearRemoveMediaAction: Int = ConfigManager.WEAR_REMOVE_SWITCH_TO_SPEAKER,
 )
 
 object ConfigManager {
@@ -43,6 +44,9 @@ object ConfigManager {
     const val PREF_KEY_L2HC_ENABLED = "l2hc_enabled"
     const val PREF_KEY_L2HC_BITRATE_KBPS = "l2hc_bitrate_kbps"
     const val PREF_KEY_L2HC_SAMPLE_RATE_96K = "l2hc_sample_rate_96k"
+    const val PREF_KEY_WEAR_REMOVE_MEDIA_ACTION = "wear_remove_media_action"
+    const val WEAR_REMOVE_SWITCH_TO_SPEAKER = 0
+    const val WEAR_REMOVE_PAUSE_MEDIA = 1
     const val MULTI_BATTERY_DTO_BIT = 1
     const val MULTI_BATTERY_CARD_BIT = 2
     const val MULTI_BATTERY_MASK_MAX = MULTI_BATTERY_DTO_BIT or MULTI_BATTERY_CARD_BIT
@@ -114,6 +118,8 @@ object ConfigManager {
     fun l2hcBitrateKbps(): Int = current().l2hcBitrateKbps
 
     fun l2hcSampleRate96k(): Boolean = current().l2hcSampleRate96k
+
+    fun wearRemoveMediaAction(): Int = current().wearRemoveMediaAction.normalizedWearRemoveMediaAction()
 
     /** 设备空间三段电量的位掩码，见 [AppConfig.multiBatteryMask]。 */
     fun multiBatteryMask(): Int = current().multiBatteryMask
@@ -193,6 +199,18 @@ object ConfigManager {
         save(prefs, service, current().copy(l2hcSampleRate96k = rate96k))
     }
 
+    fun updateWearRemoveMediaAction(
+        prefs: SharedPreferences,
+        service: XposedService?,
+        action: Int,
+    ) {
+        save(
+            prefs,
+            service,
+            current().copy(wearRemoveMediaAction = action.normalizedWearRemoveMediaAction()),
+        )
+    }
+
     fun save(prefs: SharedPreferences, config: AppConfig) {
         val oldConfig = cachedConfig
         val normalized = config.normalized()
@@ -242,6 +260,7 @@ object ConfigManager {
             .putBoolean(PREF_KEY_L2HC_ENABLED, config.l2hcEnabled)
             .putInt(PREF_KEY_L2HC_BITRATE_KBPS, config.l2hcBitrateKbps)
             .putBoolean(PREF_KEY_L2HC_SAMPLE_RATE_96K, config.l2hcSampleRate96k)
+            .putInt(PREF_KEY_WEAR_REMOVE_MEDIA_ACTION, config.wearRemoveMediaAction)
             .commit()
     }
 
@@ -261,6 +280,7 @@ object ConfigManager {
         val directL2hcEnabled = prefs.booleanOrNull(PREF_KEY_L2HC_ENABLED)
         val directL2hcBitrateKbps = prefs.getInt(PREF_KEY_L2HC_BITRATE_KBPS, Int.MIN_VALUE)
         val directL2hcSampleRate96k = prefs.booleanOrNull(PREF_KEY_L2HC_SAMPLE_RATE_96K)
+        val directWearRemoveMediaAction = prefs.getInt(PREF_KEY_WEAR_REMOVE_MEDIA_ACTION, Int.MIN_VALUE)
         val raw = prefs.getString(PREF_KEY_CONFIG_JSON, null)
         logPrefsSnapshot(source, prefs, raw)
         val config = raw?.let {
@@ -280,6 +300,8 @@ object ConfigManager {
             l2hcEnabled = directL2hcEnabled ?: config.l2hcEnabled,
             l2hcBitrateKbps = directL2hcBitrateKbps.takeIf { it != Int.MIN_VALUE } ?: config.l2hcBitrateKbps,
             l2hcSampleRate96k = directL2hcSampleRate96k ?: config.l2hcSampleRate96k,
+            wearRemoveMediaAction = directWearRemoveMediaAction.takeIf { it != Int.MIN_VALUE }
+                ?: config.wearRemoveMediaAction,
         ).normalized()
     }
 
@@ -289,7 +311,13 @@ object ConfigManager {
         moreClickAction = moreClickAction.normalizedMoreClickAction(),
         multiBatteryMask = multiBatteryMask and MULTI_BATTERY_MASK_MAX,
         l2hcBitrateKbps = l2hcBitrateKbps.normalizedL2hcBitrateKbps(),
+        wearRemoveMediaAction = wearRemoveMediaAction.normalizedWearRemoveMediaAction(),
     )
+
+    internal fun Int.normalizedWearRemoveMediaAction(): Int = when (this) {
+        WEAR_REMOVE_PAUSE_MEDIA -> WEAR_REMOVE_PAUSE_MEDIA
+        else -> WEAR_REMOVE_SWITCH_TO_SPEAKER
+    }
 
     internal fun Int.normalizedL2hcBitrateKbps(): Int = when (this) {
         L2hcConstants.BITRATE_ADAPTIVE,
@@ -382,6 +410,9 @@ object ConfigManager {
             }
             if (oldConfig.l2hcSampleRate96k != newConfig.l2hcSampleRate96k) {
                 add("l2hcSampleRate96k=${oldConfig.l2hcSampleRate96k}->${newConfig.l2hcSampleRate96k}")
+            }
+            if (oldConfig.wearRemoveMediaAction != newConfig.wearRemoveMediaAction) {
+                add("wearRemoveMediaAction=${oldConfig.wearRemoveMediaAction}->${newConfig.wearRemoveMediaAction}")
             }
         }
     }

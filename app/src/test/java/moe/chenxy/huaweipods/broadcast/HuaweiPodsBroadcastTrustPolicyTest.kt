@@ -458,4 +458,27 @@ class HuaweiPodsBroadcastTrustPolicyTest {
             )
         }
     }
+
+    @Test
+    fun `dual device connection lock actions keep control and state trust domains separate`() {
+        val refresh = HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_REFRESH
+        val lockSet = HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_LOCK_SET
+        val changed = HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_CHANGED
+
+        assertEquals(BroadcastActionDomain.APP_CONTROL, HuaweiPodsBroadcastTrustPolicy.resolveDomain(refresh))
+        assertEquals(BroadcastActionDomain.APP_CONTROL, HuaweiPodsBroadcastTrustPolicy.resolveDomain(lockSet))
+        assertEquals(BroadcastActionDomain.BLUETOOTH_STATE, HuaweiPodsBroadcastTrustPolicy.resolveDomain(changed))
+
+        assertTrue(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(refresh, HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP))
+        assertTrue(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(lockSet, HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(refresh, HuaweiPodsBroadcastTrustPolicy.PACKAGE_SYSTEMUI))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(lockSet, HuaweiPodsBroadcastTrustPolicy.PACKAGE_SYSTEMUI))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(lockSet, null))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(lockSet, "com.evil.app"))
+
+        assertTrue(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(changed, HuaweiPodsBroadcastTrustPolicy.PACKAGE_BLUETOOTH))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(changed, HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(changed, HuaweiPodsBroadcastTrustPolicy.PACKAGE_HEYTAP_MYDEVICES))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(changed, null))
+    }
 }

@@ -41,8 +41,16 @@ object HuaweiWearDetectionController {
     private val stateQuery = hex("5A0005002B110100772A")
     private val disabledPacket = hex("5A0006002B10010100B977")
     private val enabledPacket = hex("5A0006002B10010101A956")
+    private val liveInEarQuery = hex("5A0007002B250100020078CA")
+    private val defaultLiveInEarRoutes = setOf(HuaweiDeviceRoute.HUAWEI_FREECLIP2)
 
     fun supports(route: HuaweiDeviceRoute): Boolean = route in supportedRoutes
+
+    fun supportsDefaultLiveInEarPolling(route: HuaweiDeviceRoute): Boolean =
+        route in defaultLiveInEarRoutes
+
+    fun liveInEarQueryPacket(route: HuaweiDeviceRoute): ByteArray? =
+        if (supports(route)) liveInEarQuery.copyOf() else null
 
     /** 取消旧代所有延迟回读，避免 Runnable 把旧 ClassLoader 留在主线程队列。 */
     fun closeForHotReload() {

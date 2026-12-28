@@ -307,4 +307,8 @@
     <string name="settings_controls">System integration and pop-ups</string>
     <string name="settings_actions">Tap actions</string>
     <string name="settings_l2hc">L2HC codec</string>
+    <string name="wear_remove_media_action">When earbuds removed</string>
+    <string name="wear_remove_media_action_summary">Choose phone audio behavior when smart wear detection reports both earbuds removed</string>
+    <string name="wear_remove_media_action_speaker">Switch to phone speaker</string>
+    <string name="wear_remove_media_action_pause">Pause media (resume when worn again)</string>
 </resources>

@@ -308,4 +308,8 @@
     <string name="settings_controls">系统联动与弹窗</string>
     <string name="settings_actions">点击操作</string>
     <string name="settings_l2hc">L2HC 编码</string>
+    <string name="wear_remove_media_action">摘下耳机时</string>
+    <string name="wear_remove_media_action_summary">智能佩戴检测识别双耳摘下时的手机侧音频行为</string>
+    <string name="wear_remove_media_action_speaker">切换至手机扬声器播放</string>
+    <string name="wear_remove_media_action_pause">暂停播放（戴回时恢复）</string>
 </resources>

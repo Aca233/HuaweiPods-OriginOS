@@ -49,4 +49,18 @@
     <string name="freeclip2_settings_loading">正在读取耳机状态…</string>
     <string name="freeclip2_settings_unknown">未读取到耳机状态，请刷新重试</string>
     <string name="freeclip2_write_unconfirmed">未确认设置成功，请刷新耳机状态后重试</string>
+    <string name="freeclip2_connection_lock_title">本次连接锁定</string>
+    <string name="freeclip2_connection_lock_hint">锁定到其他设备（如电脑）后，ColorOS 会自动将手机侧媒体、通话和录音切换到扬声器与内置麦克风。</string>
+    <string name="freeclip2_connection_lock_summary_remote">已锁定至 %1$s · 手机已切回外放</string>
+    <string name="freeclip2_connection_lock_summary_locked">已锁定至 %1$s</string>
+    <string name="freeclip2_connection_lock_summary_connected">当前已连接 %1$d 台设备</string>
+    <string name="freeclip2_connection_lock_summary_idle">点按查看已连接设备与锁定状态</string>
+    <string name="freeclip2_connection_lock_empty">暂未获取到双设备列表，请点击刷新重试。</string>
+    <string name="freeclip2_connection_lock_local_tag">本机</string>
+    <string name="freeclip2_connection_lock_connected">已连接</string>
+    <string name="freeclip2_connection_lock_disconnected">未连接</string>
+    <string name="freeclip2_connection_lock_locked_tag">已锁定</string>
+    <string name="freeclip2_connection_lock_lock">锁定</string>
+    <string name="freeclip2_connection_lock_unlock">解锁</string>
+    <string name="freeclip2_connection_lock_failed">未能确认锁定状态变化，请刷新后重试。</string>
 </resources>

@@ -4,6 +4,14 @@ import moe.chenxy.huaweipods.utils.miuiStrongToast.data.BatteryParams
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.PodParams
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.normalizedEarbudAvailability
 
+internal data class HuaweiInEarStatus(
+    val wornCount: Int,
+    val fromLive2B25: Boolean,
+) {
+    val inEar: Boolean
+        get() = wornCount > 0
+}
+
 internal object HuaweiRfcommResponseParser {
     private const val HEADER_SIZE = 5
     private const val CHECKSUM_SIZE = 2
@@ -25,6 +33,9 @@ internal object HuaweiRfcommResponseParser {
     private const val IN_EAR_SERVICE = 0x2B
     private const val IN_EAR_COMMAND = 0x03
     private val IN_EAR_FIELDS = listOf(0x08, 0x09)
+    private const val LIVE_IN_EAR_COMMAND = 0x25
+    private const val LIVE_IN_EAR_FIRST = 0x01
+    private const val LIVE_IN_EAR_SECOND = 0x02
     private const val LEFT_GESTURE = 0x01
     private const val RIGHT_GESTURE = 0x02
 
@@ -106,6 +117,37 @@ internal object HuaweiRfcommResponseParser {
             }
         }
         return latestState
+    }
+
+    /**
+     * 实时双逻辑耳入耳状态（服务 2B、命令 25，字段 01/02 为单字节 0/1，严格校验 CRC16-XMODEM）。
+     * FreeClip 2 等支持左右自适应的耳机 01/02 会动态互换，因此只相加得到 0/1/2 只佩戴数量。
+     */
+    fun parseLiveInEarStatus(stream: ByteArray): HuaweiInEarStatus? {
+        var latestStatus: HuaweiInEarStatus? = null
+        verifiedFrames(stream).forEach { frame ->
+            if (frame.u8(4) != IN_EAR_SERVICE || frame.u8(5) != LIVE_IN_EAR_COMMAND) return@forEach
+            val fields = parseFieldsStrict(frame, start = 6, endExclusive = frame.size - CHECKSUM_SIZE)
+                ?: return@forEach
+            val firstRaw = fields[LIVE_IN_EAR_FIRST]
+            val secondRaw = fields[LIVE_IN_EAR_SECOND]
+            if (firstRaw == null && secondRaw == null) return@forEach
+            val first = if (firstRaw != null) {
+                firstRaw.singleOrNull()?.toInt()?.and(0xFF)?.takeIf { it in 0..1 } ?: return@forEach
+            } else {
+                0
+            }
+            val second = if (secondRaw != null) {
+                secondRaw.singleOrNull()?.toInt()?.and(0xFF)?.takeIf { it in 0..1 } ?: return@forEach
+            } else {
+                0
+            }
+            latestStatus = HuaweiInEarStatus(
+                wornCount = first + second,
+                fromLive2B25 = true,
+            )
+        }
+        return latestStatus
     }
 
     /** 兼容仍使用广播整数状态的系统 Hook。 */
@@ -220,6 +262,67 @@ internal object HuaweiRfcommResponseParser {
             yield(stream.copyOfRange(offset, offset + frameSize))
             offset += frameSize
         }
+    }
+
+    private fun verifiedFrames(stream: ByteArray): Sequence<ByteArray> = sequence {
+        var offset = 0
+        while (offset + HEADER_SIZE <= stream.size) {
+            if (stream.u8(offset) != 0x5A || stream.u8(offset + 1) != 0x00) {
+                offset++
+                continue
+            }
+            val payloadLength = stream.u8(offset + 2) or (stream.u8(offset + 3) shl 8)
+            val frameSize = HEADER_SIZE + payloadLength
+            if (frameSize < HEADER_SIZE + CHECKSUM_SIZE || offset + frameSize > stream.size) {
+                offset++
+                continue
+            }
+            val frame = stream.copyOfRange(offset, offset + frameSize)
+            if (frame.hasValidCrc16Xmodem()) {
+                yield(frame)
+                offset += frameSize
+            } else {
+                offset++
+            }
+        }
+    }
+
+    private fun ByteArray.hasValidCrc16Xmodem(): Boolean {
+        if (size < HEADER_SIZE + CHECKSUM_SIZE) return false
+        val crc = copyOf(size - CHECKSUM_SIZE).crc16Xmodem()
+        return u8(size - 2) == (crc shr 8) && u8(size - 1) == (crc and 0xFF)
+    }
+
+    private fun ByteArray.crc16Xmodem(): Int {
+        var crc = 0
+        for (index in indices) {
+            crc = crc xor (u8(index) shl 8)
+            repeat(8) {
+                crc = if ((crc and 0x8000) != 0) (crc shl 1) xor 0x1021 else crc shl 1
+                crc = crc and 0xFFFF
+            }
+        }
+        return crc
+    }
+
+    private fun parseFieldsStrict(
+        frame: ByteArray,
+        start: Int,
+        endExclusive: Int,
+    ): Map<Int, ByteArray>? {
+        val fields = linkedMapOf<Int, ByteArray>()
+        var offset = start
+        while (offset < endExclusive) {
+            if (offset + 2 > endExclusive) return null
+            val type = frame.u8(offset)
+            val length = frame.u8(offset + 1)
+            val valueStart = offset + 2
+            val valueEnd = valueStart + length
+            if (valueEnd > endExclusive) return null
+            if (fields.put(type, frame.copyOfRange(valueStart, valueEnd)) != null) return null
+            offset = valueEnd
+        }
+        return if (offset == endExclusive) fields else null
     }
 
     private fun parseFields(

@@ -50,6 +50,8 @@ fun SettingsPage(
     onAppLanguageChange: (Int) -> Unit = {},
     bottomPopupEnabled: MutableState<Boolean> = mutableStateOf(false),
     onBottomPopupEnabledChange: (Boolean) -> Unit = {},
+    wearRemoveMediaAction: MutableState<Int> = mutableStateOf(ConfigManager.WEAR_REMOVE_SWITCH_TO_SPEAKER),
+    onWearRemoveMediaActionChange: (Int) -> Unit = {},
     notificationClickAction: MutableState<Int> = mutableStateOf(ConfigManager.NOTIFICATION_CLICK_MODULE_POPUP),
     onNotificationClickActionChange: (Int) -> Unit = {},
     moreClickAction: MutableState<Int> = mutableStateOf(ConfigManager.MORE_CLICK_MODULE),
@@ -110,6 +112,14 @@ fun SettingsPage(
     val l2hcSampleRateOptions = listOf(
         stringResource(R.string.l2hc_sample_rate_48k),
         stringResource(R.string.l2hc_sample_rate_96k),
+    )
+    val wearRemoveMediaActionValues = listOf(
+        ConfigManager.WEAR_REMOVE_SWITCH_TO_SPEAKER,
+        ConfigManager.WEAR_REMOVE_PAUSE_MEDIA,
+    )
+    val wearRemoveMediaActionOptions = listOf(
+        stringResource(R.string.wear_remove_media_action_speaker),
+        stringResource(R.string.wear_remove_media_action_pause),
     )
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -212,6 +222,15 @@ fun SettingsPage(
                 checked = bottomPopupEnabled.value,
                 onCheckedChange = onBottomPopupEnabledChange,
             )
+            if (RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND) == RomFamily.COLOR_OS) {
+                OverlayDropdownPreference(
+                    title = stringResource(R.string.wear_remove_media_action),
+                    summary = stringResource(R.string.wear_remove_media_action_summary),
+                    items = wearRemoveMediaActionOptions,
+                    selectedIndex = wearRemoveMediaActionValues.indexOf(wearRemoveMediaAction.value).coerceAtLeast(0),
+                    onSelectedIndexChange = { onWearRemoveMediaActionChange(wearRemoveMediaActionValues[it]) },
+                )
+            }
         }
 
         section(R.string.settings_actions) {

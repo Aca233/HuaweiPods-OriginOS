@@ -35,12 +35,30 @@ object MediaControl {
         }
     }
 
+    fun isMusicActive(context: Context): Boolean = runCatching {
+        context.getSystemService(AudioManager::class.java)?.isMusicActive == true
+    }.getOrDefault(false)
+
+    @Synchronized
+    fun sendPlay(context: Context) {
+        sendKey(context.getSystemService(AudioManager::class.java), KeyEvent.KEYCODE_MEDIA_PLAY)
+    }
+
+    @Synchronized
+    fun sendPause(context: Context) {
+        sendKey(context.getSystemService(AudioManager::class.java), KeyEvent.KEYCODE_MEDIA_PAUSE)
+    }
+
     private fun sendKey(keyCode: Int) {
+        sendKey(audioManager, keyCode)
+    }
+
+    private fun sendKey(manager: AudioManager?, keyCode: Int) {
         val eventTime = SystemClock.uptimeMillis()
-        audioManager?.dispatchMediaKeyEvent(
+        manager?.dispatchMediaKeyEvent(
             KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0)
         )
-        audioManager?.dispatchMediaKeyEvent(
+        manager?.dispatchMediaKeyEvent(
             KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0)
         )
     }

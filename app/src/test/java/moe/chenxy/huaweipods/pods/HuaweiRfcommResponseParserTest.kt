@@ -619,6 +619,55 @@ class HuaweiRfcommResponseParserTest {
         assertEquals(FreeBudsPro3LongPressAction.NONE, state.longPress?.right)
     }
 
+    @Test
+    fun `parses live 2B25 in-ear status for 0 1 and 2 worn counts with CRC check`() {
+        val bothOff = frameWithCrc("5A0009002B25010100020100")
+        val firstOn = frameWithCrc("5A0009002B25010101020100")
+        val secondOn = frameWithCrc("5A0009002B25010100020101")
+        val bothOn = frameWithCrc("5A0009002B25010101020101")
+
+        assertEquals(HuaweiInEarStatus(0, fromLive2B25 = true), HuaweiRfcommResponseParser.parseLiveInEarStatus(bothOff))
+        assertEquals(false, HuaweiRfcommResponseParser.parseLiveInEarStatus(bothOff)?.inEar)
+        assertEquals(HuaweiInEarStatus(1, fromLive2B25 = true), HuaweiRfcommResponseParser.parseLiveInEarStatus(firstOn))
+        assertEquals(true, HuaweiRfcommResponseParser.parseLiveInEarStatus(firstOn)?.inEar)
+        assertEquals(HuaweiInEarStatus(1, fromLive2B25 = true), HuaweiRfcommResponseParser.parseLiveInEarStatus(secondOn))
+        assertEquals(HuaweiInEarStatus(2, fromLive2B25 = true), HuaweiRfcommResponseParser.parseLiveInEarStatus(bothOn))
+        assertEquals(HuaweiInEarStatus(0, fromLive2B25 = true), HuaweiRfcommResponseParser.parseLiveInEarStatus(bothOn + firstOn + bothOff))
+    }
+
+    @Test
+    fun `rejects invalid values bad CRC and recovers on next valid 2B25 frame`() {
+        val badValue = frameWithCrc("5A0009002B25010102020100")
+        val unknownFF = frameWithCrc("5A0009002B250101FF020101")
+        val missingFields = frameWithCrc("5A0006002B25030101")
+        val badCrc = frameWithCrc("5A0009002B25010101020101").also {
+            it[it.lastIndex] = (it.last().toInt() xor 0xFF).toByte()
+        }
+        val valid = frameWithCrc("5A0009002B25010100020101")
+
+        assertNull(HuaweiRfcommResponseParser.parseLiveInEarStatus(badValue))
+        assertNull(HuaweiRfcommResponseParser.parseLiveInEarStatus(unknownFF))
+        assertNull(HuaweiRfcommResponseParser.parseLiveInEarStatus(missingFields))
+        assertNull(HuaweiRfcommResponseParser.parseLiveInEarStatus(badCrc))
+        assertEquals(
+            HuaweiInEarStatus(1, fromLive2B25 = true),
+            HuaweiRfcommResponseParser.parseLiveInEarStatus(badCrc + badValue + valid),
+        )
+    }
+
+    private fun frameWithCrc(withoutCrc: String): ByteArray {
+        val payload = hex(withoutCrc)
+        var crc = 0
+        payload.forEach { byte ->
+            crc = crc xor ((byte.toInt() and 0xFF) shl 8)
+            repeat(8) {
+                crc = if ((crc and 0x8000) != 0) (crc shl 1) xor 0x1021 else crc shl 1
+                crc = crc and 0xFFFF
+            }
+        }
+        return payload + byteArrayOf((crc shr 8).toByte(), crc.toByte())
+    }
+
     private fun hex(value: String): ByteArray = value.chunked(2)
         .map { it.toInt(16).toByte() }
         .toByteArray()
