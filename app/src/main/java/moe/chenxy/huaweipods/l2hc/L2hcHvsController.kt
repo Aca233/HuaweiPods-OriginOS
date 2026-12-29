@@ -102,9 +102,31 @@ object L2hcHvsController {
     internal fun isTargetForHidGuard(device: BluetoothDevice?): Boolean {
         if (device == null) return false
         val addr = device.address ?: return false
-        if (isTargetAddress(addr)) return true
         val name = runCatching { device.name }.getOrNull()
-        return hvsEnabled && HvsActivationPolicy.isVerifiedHvsRoute(targetRoute, name)
+        return isHidGuardTarget(
+            candidateAddress = addr,
+            candidateName = name,
+            activeTargetAddress = targetAddr,
+            hvsEnabled = hvsEnabled,
+        )
+    }
+
+    internal fun isHidGuardTarget(
+        candidateAddress: String?,
+        candidateName: String?,
+        activeTargetAddress: String?,
+        hvsEnabled: Boolean,
+    ): Boolean {
+        val addr = candidateAddress?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (activeTargetAddress != null && addr.equals(activeTargetAddress, ignoreCase = true)) {
+            return true
+        }
+        // Evaluate ONLY the candidate device's own identity (never global targetRoute),
+        // so unrelated Bluetooth HID peripherals (keyboards/mice/gamepads) are never blocked.
+        return hvsEnabled && HvsActivationPolicy.isVerifiedHvsRoute(
+            HuaweiDeviceRoute.UNSUPPORTED,
+            candidateName,
+        )
     }
 
     fun close() {

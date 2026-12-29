@@ -225,6 +225,25 @@ bool sibling_path(const char* lib_name, char* out, size_t capacity) {
     return true;
 }
 
+bool check_lib_path_accessible(const char* lib_path, bool external) {
+    if (!lib_path || !lib_path[0]) return false;
+    const char* zip_sep = strstr(lib_path, "!/");
+    if (!external && zip_sep != nullptr) {
+        // extractNativeLibs=false: dladdr returns "/data/app/.../base.apk!/lib/arm64-v8a/...".
+        // POSIX access()/stat() always fail (ENOENT) on zip-dlopen paths; validate the backing
+        // APK file and let dlopen() validate the embedded shared library directly.
+        const size_t apk_len = static_cast<size_t>(zip_sep - lib_path);
+        if (apk_len == 0 || apk_len >= 512) return false;
+        char apk_path[512];
+        memcpy(apk_path, lib_path, apk_len);
+        apk_path[apk_len] = '\0';
+        long apk_size = 0;
+        return access(apk_path, R_OK) == 0 && file_size(apk_path, &apk_size) && apk_size > 0;
+    }
+    long lib_size = 0;
+    return access(lib_path, R_OK) == 0 && file_size(lib_path, &lib_size) && lib_size > 0;
+}
+
 bool probe_group_locked(int group) {
     const bool external = (group == kSourceExternal);
     char lib_path[512] = {0};
@@ -235,8 +254,7 @@ bool probe_group_locked(int group) {
         set_fault_locked(kFaultLibUnavailable);
         return false;
     }
-    long lib_size = 0;
-    if (access(lib_path, R_OK) != 0 || !file_size(lib_path, &lib_size) || lib_size <= 0) {
+    if (!check_lib_path_accessible(lib_path, external)) {
         set_fault_locked(kFaultLibUnavailable);
         return false;
     }

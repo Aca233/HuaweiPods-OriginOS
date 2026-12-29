@@ -126,4 +126,55 @@ class OriginOsL2hcIntegrationTest {
         assertTrue(SmartAudioFreeClip2BridgeHook.isCompatibleCurrentDeviceBusClass(FakeCurrentDeviceBus::class.java))
         assertFalse(SmartAudioFreeClip2BridgeHook.isCompatibleCurrentDeviceBusClass(FakeZxingClass::class.java))
     }
+
+    @Test
+    fun `L2hcHvsController HID guard never blocks unrelated Bluetooth HID peripherals`() {
+        val freeClipAddr = "AA:BB:CC:DD:EE:FF"
+        val keyboardAddr = "11:22:33:44:55:66"
+
+        // Exact target FreeClip MAC matches even when name is null or customized.
+        assertTrue(
+            L2hcHvsController.isHidGuardTarget(
+                candidateAddress = freeClipAddr.lowercase(),
+                candidateName = "My Earbuds",
+                activeTargetAddress = freeClipAddr,
+                hvsEnabled = true,
+            ),
+        )
+        // Named FreeClip 2 matches while HVS is enabled even before targetAddr is bound.
+        assertTrue(
+            L2hcHvsController.isHidGuardTarget(
+                candidateAddress = "22:33:44:55:66:77",
+                candidateName = "HUAWEI FreeClip 2",
+                activeTargetAddress = freeClipAddr,
+                hvsEnabled = true,
+            ),
+        )
+        // Unrelated Bluetooth keyboard / mouse / gamepad MUST NOT be blocked even with HVS active.
+        assertFalse(
+            L2hcHvsController.isHidGuardTarget(
+                candidateAddress = keyboardAddr,
+                candidateName = "Logitech MX Keys",
+                activeTargetAddress = freeClipAddr,
+                hvsEnabled = true,
+            ),
+        )
+        assertFalse(
+            L2hcHvsController.isHidGuardTarget(
+                candidateAddress = keyboardAddr,
+                candidateName = null,
+                activeTargetAddress = freeClipAddr,
+                hvsEnabled = true,
+            ),
+        )
+        // Non-target FreeClip does not match when HVS is disabled.
+        assertFalse(
+            L2hcHvsController.isHidGuardTarget(
+                candidateAddress = "22:33:44:55:66:77",
+                candidateName = "HUAWEI FreeClip 2",
+                activeTargetAddress = freeClipAddr,
+                hvsEnabled = false,
+            ),
+        )
+    }
 }
