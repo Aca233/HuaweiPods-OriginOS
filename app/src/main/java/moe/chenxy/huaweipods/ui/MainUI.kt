@@ -16,6 +16,8 @@ import android.provider.Settings
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -75,7 +77,12 @@ import moe.chenxy.huaweipods.pods.supportsDiscreteAncLevels
 import moe.chenxy.huaweipods.pods.supportsTransparency
 import moe.chenxy.huaweipods.pods.transparencySubModes
 import moe.chenxy.huaweipods.smartaudio.SmartAudioImageCache
+import moe.chenxy.huaweipods.l2hc.HvsAssetPackManager
+import moe.chenxy.huaweipods.l2hc.HvsAssetPackPolicy
+import moe.chenxy.huaweipods.l2hc.HvsOperationResult
+import moe.chenxy.huaweipods.l2hc.HvsRuntimeStatus
 import moe.chenxy.huaweipods.ui.dialogs.AvailableUpdateDialog
+import moe.chenxy.huaweipods.ui.dialogs.HvsAssetPackDialog
 import moe.chenxy.huaweipods.ui.dialogs.UpdatedAppDialog
 import moe.chenxy.huaweipods.ui.pages.AboutPageActions
 import moe.chenxy.huaweipods.ui.pages.AboutReferencesPage
@@ -231,6 +238,45 @@ internal fun MainUI(
     val l2hcEnabled = remember { mutableStateOf(appConfig.l2hcEnabled) }
     val l2hcBitrateKbps = remember { mutableStateOf(appConfig.l2hcBitrateKbps) }
     val l2hcSampleRate96k = remember { mutableStateOf(appConfig.l2hcSampleRate96k) }
+    var showHvsAssetPackDialog by remember { mutableStateOf(false) }
+    var hvsDiskStatus by remember { mutableStateOf<HvsAssetPackPolicy.HvsDiskStatus?>(null) }
+    var hvsRuntimeStatus by remember { mutableStateOf(HvsRuntimeStatus()) }
+    var hvsUrlInput by remember { mutableStateOf(HvsAssetPackManager.loadSavedUrl(context)) }
+    var hvsBusy by remember { mutableStateOf(false) }
+    var hvsProgress by remember { mutableStateOf<Float?>(null) }
+    var hvsStatusMessage by remember { mutableStateOf<String?>(null) }
+    val hvsZipPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            hvsBusy = true
+            hvsProgress = null
+            val result = HvsAssetPackManager.importFromZipUri(context, uri) { msg ->
+                hvsStatusMessage = msg
+            }
+            hvsBusy = false
+            hvsProgress = null
+            when (result) {
+                is HvsOperationResult.Success -> {
+                    hvsStatusMessage = if (result.includeL2hcVendor) {
+                        "已部署 HVS 1.5 资源包与外置 libl2hcV2.so，已通知蓝牙热加载"
+                    } else {
+                        "已部署 HVS 1.5 资源包，已通知蓝牙热加载"
+                    }
+                    hvsDiskStatus = HvsAssetPackManager.inspectDiskStatus()
+                    HvsAssetPackManager.requestBluetoothStatus(context)
+                }
+                is HvsOperationResult.Failure -> {
+                    hvsStatusMessage = result.message
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        hvsDiskStatus = HvsAssetPackManager.inspectDiskStatus()
+        HvsAssetPackManager.requestBluetoothStatus(context)
+    }
     val wearRemoveMediaAction = remember { mutableStateOf(appConfig.wearRemoveMediaAction) }
     val earphonePrefs = remember { mutableStateOf(PodImagePrefs.load(prefs)) }
     val checkUpdatesOnLaunch = remember {
@@ -774,6 +820,19 @@ internal fun MainUI(
                         }
                     }
 
+                    HuaweiPodsAction.ACTION_HVS_STATUS_CHANGED -> {
+                        hvsRuntimeStatus = HvsRuntimeStatus(
+                            assetsReady = intent.getBooleanExtra(HuaweiPodsAction.EXTRA_HVS_ASSETS_READY, false),
+                            active = intent.getBooleanExtra(HuaweiPodsAction.EXTRA_HVS_ACTIVE, false),
+                            mode = intent.getIntExtra(HuaweiPodsAction.EXTRA_HVS_MODE, 0),
+                            fault = intent.getIntExtra(HuaweiPodsAction.EXTRA_HVS_FAULT, 0),
+                            faultName = intent.getStringExtra(HuaweiPodsAction.EXTRA_HVS_FAULT_NAME).orEmpty(),
+                            source = intent.getIntExtra(HuaweiPodsAction.EXTRA_HVS_SOURCE, 0),
+                            l2hcVendorSource = intent.getIntExtra(HuaweiPodsAction.EXTRA_L2HC_VENDOR_SOURCE, 0),
+                            received = true,
+                        )
+                    }
+
                     BluetoothAdapter.ACTION_STATE_CHANGED,
                     BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
                         bluetoothState = readBluetoothState(context)
@@ -807,6 +866,7 @@ internal fun MainUI(
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_PODS_DISCONNECTED)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_MODULE_BLUETOOTH_SERVICE_ALIVE)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_MODULE_MI_BLUETOOTH_SERVICE_ALIVE)
+            addHuaweiPodsAction(HuaweiPodsAction.ACTION_HVS_STATUS_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
         }, Context.RECEIVER_EXPORTED)
@@ -1410,6 +1470,21 @@ internal fun MainUI(
                             ConfigManager.updateL2hcSampleRate96k(prefs, xposedService, rate96k)
                             broadcastConfigChanged(context, "com.android.bluetooth")
                         },
+                        hvsPackSummary = when {
+                            hvsDiskStatus == null -> stringResource(R.string.l2hc_hvs_status_checking)
+                            hvsDiskStatus?.rootAvailable == false -> stringResource(R.string.l2hc_hvs_status_no_root)
+                            hvsDiskStatus?.isComplete == true -> stringResource(R.string.l2hc_hvs_status_ready)
+                            hvsDiskStatus?.isPartiallyInstalled == true -> stringResource(R.string.l2hc_hvs_status_incomplete)
+                            else -> stringResource(R.string.l2hc_hvs_status_missing)
+                        },
+                        onOpenHvsAssetPack = {
+                            hvsStatusMessage = null
+                            showHvsAssetPackDialog = true
+                            coroutineScope.launch {
+                                hvsDiskStatus = HvsAssetPackManager.inspectDiskStatus()
+                                HvsAssetPackManager.requestBluetoothStatus(context)
+                            }
+                        },
                         onOpenTheme = {
                             if (backStack.lastOrNull() != Screen.Theme) {
                                 backStack.add(Screen.Theme)
@@ -1641,6 +1716,75 @@ internal fun MainUI(
             updateDownloadState = UpdateDownloadState.Idle
         }
     }
+
+    HvsAssetPackDialog(
+        show = showHvsAssetPackDialog,
+        diskStatus = hvsDiskStatus,
+        runtimeStatus = hvsRuntimeStatus,
+        urlInput = hvsUrlInput,
+        onUrlInputChange = { hvsUrlInput = it },
+        busy = hvsBusy,
+        progress = hvsProgress,
+        statusMessage = hvsStatusMessage,
+        onImportZip = {
+            hvsZipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+        },
+        onDownloadFromUrl = {
+            coroutineScope.launch {
+                hvsBusy = true
+                hvsProgress = null
+                val result = HvsAssetPackManager.downloadAndInstallFromUrl(
+                    context = context,
+                    rawUrl = hvsUrlInput,
+                ) { p, msg ->
+                    hvsProgress = p
+                    hvsStatusMessage = msg
+                }
+                hvsBusy = false
+                hvsProgress = null
+                when (result) {
+                    is HvsOperationResult.Success -> {
+                        val suffix = result.sha256?.take(12)?.let { " (SHA-256: $it…)" }.orEmpty()
+                        hvsStatusMessage = if (result.includeL2hcVendor) {
+                            "下载并部署成功（含外置 libl2hcV2.so）$suffix"
+                        } else {
+                            "下载并部署成功$suffix"
+                        }
+                        hvsDiskStatus = HvsAssetPackManager.inspectDiskStatus()
+                        HvsAssetPackManager.requestBluetoothStatus(context)
+                    }
+                    is HvsOperationResult.Failure -> {
+                        hvsStatusMessage = result.message
+                    }
+                }
+            }
+        },
+        onRemove = {
+            coroutineScope.launch {
+                hvsBusy = true
+                hvsProgress = null
+                val result = HvsAssetPackManager.uninstallExternalAssets(context)
+                hvsBusy = false
+                when (result) {
+                    is HvsOperationResult.Success -> {
+                        hvsStatusMessage = "已清除外置 HVS 资源包，并通知蓝牙重新检测"
+                        hvsDiskStatus = HvsAssetPackManager.inspectDiskStatus()
+                        HvsAssetPackManager.requestBluetoothStatus(context)
+                    }
+                    is HvsOperationResult.Failure -> {
+                        hvsStatusMessage = result.message
+                    }
+                }
+            }
+        },
+        onRefresh = {
+            coroutineScope.launch {
+                hvsDiskStatus = HvsAssetPackManager.inspectDiskStatus()
+                HvsAssetPackManager.requestBluetoothReload(context)
+            }
+        },
+        onDismiss = { showHvsAssetPackDialog = false },
+    )
 
     AvailableUpdateDialog(
         show = showAvailableUpdateDialog,

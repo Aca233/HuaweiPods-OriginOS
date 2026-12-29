@@ -2,6 +2,8 @@
 #include <jni.h>
 #include <stdio.h>
 
+#include "hvs_hid_hook.h"
+#include "hvs_stage.h"
 #include "l2c_echo_hook.h"
 #include "l2hc_codec_state.h"
 #include "l2hc_interface.h"
@@ -72,7 +74,7 @@ Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeBitrateLadder(JNIEnv* env, jcla
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jintArray JNICALL
 Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeDisplayEntries(JNIEnv* env, jclass) {
-    uint32_t pairs[16];
+    uint32_t pairs[32];
     const size_t n = l2hc::display_entries_snapshot(pairs, 16);
     jintArray out = env->NewIntArray(static_cast<jsize>(n * 2));
     if (!out) return nullptr;
@@ -99,12 +101,128 @@ Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeIsInstalled(JNIEnv*, jclass) {
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jstring JNICALL
 Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeGetStats(JNIEnv* env, jclass) {
-    char buf[160];
-    snprintf(buf, sizeof(buf), "installed=%d syms=%d bound=%d echo=%d bitrate=%u",
+    char buf[224];
+    snprintf(buf, sizeof(buf),
+             "installed=%d syms=%d bound=%d echo=%d bitrate=%u vendor_src=%d hvs=%d/%d(%s) hid_root=%d",
              port::is_stack_installed() ? 1 : 0,
              port::resolved_symbol_count(),
              port::is_encoder_bound() ? 1 : 0,
              l2hc::echo::is_enabled() ? 1 : 0,
-             l2hc::active_bitrate_kbps());
+             l2hc::active_bitrate_kbps(),
+             l2hc::vendor_source(),
+             l2hc::hvs::enabled() ? 1 : 0,
+             l2hc::hvs::fault(),
+             l2hc::hvs::fault_name(),
+             l2hc::hvs_hid::is_root_installed() ? 1 : 0);
     return env->NewStringUTF(buf);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeMsSinceLastAudible(JNIEnv*, jclass) {
+    const uint32_t ms = l2hc::ms_since_last_audible();
+    return static_cast<jint>(ms > 0x7fffffffu ? 0x7fffffff : ms);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeVendorSource(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::vendor_source());
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetHvsEnabled(JNIEnv*, jclass,
+                                                               jboolean enabled) {
+    l2hc::hvs::set_enabled(enabled == JNI_TRUE);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetHvsMode(JNIEnv*, jclass, jint mode) {
+    l2hc::hvs::set_mode(mode);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetHvsRoom(JNIEnv*, jclass, jint room) {
+    l2hc::hvs::set_room(room);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetHvsQuaternion(
+        JNIEnv*, jclass, jfloat w, jfloat x, jfloat y, jfloat z) {
+    l2hc::hvs::set_quaternion(w, x, y, z);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetHvsTargetAddr(
+        JNIEnv* env, jclass, jbyteArray mac) {
+    if (!mac || env->GetArrayLength(mac) != 6) {
+        l2hc::hvs_hid::set_target_addr(nullptr);
+        return;
+    }
+    jbyte raw[6];
+    env->GetByteArrayRegion(mac, 0, 6, raw);
+    l2hc::hvs_hid::set_target_addr(reinterpret_cast<const uint8_t*>(raw));
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jboolean JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsActive(JNIEnv*, jclass) {
+    return l2hc::hvs::enabled() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsFault(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::hvs::fault());
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jstring JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsFaultName(JNIEnv* env, jclass) {
+    return env->NewStringUTF(l2hc::hvs::fault_name());
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsSource(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::hvs::source());
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jstring JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsStatus(JNIEnv* env, jclass) {
+    char buf[160];
+    snprintf(buf, sizeof(buf), "enabled=%d mode=%d room=%d fault=%d(%s) source=%d",
+             l2hc::hvs::enabled() ? 1 : 0, l2hc::hvs::mode(), l2hc::hvs::room(),
+             l2hc::hvs::fault(), l2hc::hvs::fault_name(), l2hc::hvs::source());
+    return env->NewStringUTF(buf);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jboolean JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsProbeExternal(JNIEnv*, jclass) {
+    return l2hc::hvs::probe_external_assets() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jboolean JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsReload(JNIEnv*, jclass) {
+    return l2hc::hvs::reload() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jboolean JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsRecenter(JNIEnv*, jclass) {
+    return l2hc::hvs::recenter() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsMarkFollowAck(JNIEnv*, jclass) {
+    l2hc::hvs::mark_follow_ack();
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jboolean JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeTakeHidImuAbnormal(JNIEnv*, jclass) {
+    return l2hc::hvs_hid::take_order_abnormal() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jboolean JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSendHiechoAudioScene(
+        JNIEnv* env, jclass, jbyteArray mac, jint scene) {
+    if (!mac || env->GetArrayLength(mac) != 6) return JNI_FALSE;
+    jbyte raw[6];
+    env->GetByteArrayRegion(mac, 0, 6, raw);
+    const bool ok = l2hc::echo::send_audio_scene(
+            reinterpret_cast<const uint8_t*>(raw), static_cast<uint8_t>(scene));
+    return ok ? JNI_TRUE : JNI_FALSE;
 }

@@ -19,9 +19,15 @@ using Init = int (*)(void**, void*, int);
 using ParamFn = int (*)(void*, void*);
 using Apply = int (*)(void*, void*);
 
+constexpr int kVendorSourceNone = 0;
+constexpr int kVendorSourceExternal = 1;
+constexpr int kVendorSourceBuiltin = 2;
+const char* const kExternalVendorPath = "/data/misc/bluetooth/libl2hcV2.so";
+
 pthread_mutex_t g_vendor_lock = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<bool> g_vendor_loaded{false};
 std::atomic<bool> g_vendor_ready{false};
+std::atomic<int> g_vendor_source{kVendorSourceNone};
 
 void* lib = nullptr;
 void* state = nullptr;
@@ -32,12 +38,9 @@ ParamFn set_param = nullptr;
 Apply apply = nullptr;
 VendorParams current{};
 
-// 本模块没有 root boot 脚本（与独立 port 不同）。把
-// so 打进 APK 的 jniLibs，从已加载模块自身的目录找它，
-// 再回退到华为系统路径 / 独立 port 用过的路径。
+// 外置优先（/data/misc/bluetooth/libl2hcV2.so），其次 APK 内置 sibling，最后回退路径。
 const char* const kFallbackPaths[] = {
     "/system/lib64/libl2hcV2.so",
-    "/data/misc/bluetooth/libl2hcV2.so",
     "/data/adb/modules/l2hc17/system/lib64/libl2hcV2.so",
     "/data/adb/modules/l2hc/system/lib64/libl2hcV2.so",
     "/data/local/tmp/libl2hcV2.so",
@@ -129,19 +132,33 @@ bool vendor_open() {
         return true;
     }
     if (!lib) {
-        char sibling[512];
-        if (sibling_path(sibling, sizeof(sibling))) {
-            lib = open_library_locked(sibling);
+        int source = kVendorSourceNone;
+        // 1) 外置优先：/data/misc/bluetooth/libl2hcV2.so（严格校验通过才使用）
+        lib = open_library_locked(kExternalVendorPath);
+        if (lib) {
+            source = kVendorSourceExternal;
         }
+        // 2) 内置兜底：APK 自身 native lib 目录
+        if (!lib) {
+            char sibling[512];
+            if (sibling_path(sibling, sizeof(sibling))) {
+                lib = open_library_locked(sibling);
+                if (lib) source = kVendorSourceBuiltin;
+            }
+        }
+        // 3) 兼容旧系统/独立模块路径
         for (size_t i = 0; !lib && i < sizeof(kFallbackPaths) / sizeof(kFallbackPaths[0]); ++i) {
             lib = open_library_locked(kFallbackPaths[i]);
+            if (lib) source = kVendorSourceExternal;
         }
         if (!lib) {
             info("l2hc_vendor_unavailable", 0, 0);
             pthread_mutex_unlock(&g_vendor_lock);
             return false;
         }
+        g_vendor_source.store(source, std::memory_order_release);
         g_vendor_loaded.store(true, std::memory_order_release);
+        info("l2hc_vendor_loaded", source, 0);
     }
     const bool ok = init_state_locked();
     pthread_mutex_unlock(&g_vendor_lock);
@@ -201,5 +218,7 @@ int vendor_encode(const uint8_t* pcm, uint32_t bytes, uint8_t* out, uint32_t cap
 bool vendor_is_loaded() { return g_vendor_loaded.load(std::memory_order_acquire); }
 
 bool vendor_ready() { return g_vendor_ready.load(std::memory_order_acquire); }
+
+int vendor_source() { return g_vendor_source.load(std::memory_order_acquire); }
 
 }  // namespace l2hc

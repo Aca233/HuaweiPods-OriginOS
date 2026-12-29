@@ -30,6 +30,8 @@ add_library(huaweipods_l2hc SHARED
     l2hc/l2hc_vendor.cpp
     l2hc/l2hc_interface.cpp
     l2hc/l2hc_packet.cpp
+    l2hc/hvs_stage.cpp
+    l2hc/hvs_hid_hook.cpp
     l2hc/l2c_echo_protocol.cpp
     l2hc/l2c_echo_state.cpp
     l2hc/l2c_echo_rsp.cpp

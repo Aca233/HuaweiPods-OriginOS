@@ -401,5 +401,23 @@ void set_enabled(bool enabled) {
 
 bool is_enabled() { return g_enabled.load(std::memory_order_relaxed); }
 
+bool send_audio_scene(const uint8_t bd[6], uint8_t scene) {
+    if (!bd || !g_enabled.load(std::memory_order_relaxed) || !port::is_module_enabled()) {
+        return false;
+    }
+    uint8_t frame[16];
+    const int len = build_msgid_frame(kSvcAudioScene, kCmdAudioScene, kMsgAudioScene,
+                                      &scene, 1, frame, sizeof(frame));
+    if (len <= 0) return false;
+    bool ok = send_request(bd, frame, len);
+    if (!ok) {
+        uint8_t reversed[6];
+        for (int i = 0; i < 6; ++i) reversed[i] = bd[5 - i];
+        ok = send_request(reversed, frame, len);
+    }
+    port::info("echo_audio_scene", ok ? 1 : 0, scene);
+    return ok;
+}
+
 }  // namespace echo
 }  // namespace l2hc

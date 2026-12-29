@@ -481,4 +481,30 @@ class HuaweiPodsBroadcastTrustPolicyTest {
         assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(changed, HuaweiPodsBroadcastTrustPolicy.PACKAGE_HEYTAP_MYDEVICES))
         assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(changed, null))
     }
+
+    @Test
+    fun `hvs asset reload and status actions enforce strict sender trust`() {
+        val reload = HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD
+        val query = HuaweiPodsAction.ACTION_HVS_STATUS_QUERY
+        val statusChanged = HuaweiPodsAction.ACTION_HVS_STATUS_CHANGED
+
+        assertEquals(BroadcastActionDomain.APP_CONTROL, HuaweiPodsBroadcastTrustPolicy.resolveDomain(reload))
+        assertEquals(BroadcastActionDomain.APP_CONTROL, HuaweiPodsBroadcastTrustPolicy.resolveDomain(query))
+        assertEquals(BroadcastActionDomain.BLUETOOTH_STATE, HuaweiPodsBroadcastTrustPolicy.resolveDomain(statusChanged))
+
+        assertTrue(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(reload, HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(reload, HuaweiPodsBroadcastTrustPolicy.PACKAGE_BLUETOOTH))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(reload, HuaweiPodsBroadcastTrustPolicy.PACKAGE_SMART_AUDIO))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(reload, HuaweiPodsBroadcastTrustPolicy.PACKAGE_SYSTEMUI))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(reload, HuaweiPodsBroadcastTrustPolicy.PACKAGE_HEYTAP_MYDEVICES))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(reload, null))
+
+        assertTrue(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(query, HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(query, HuaweiPodsBroadcastTrustPolicy.PACKAGE_SYSTEMUI))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(query, "com.evil.app"))
+
+        assertTrue(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(statusChanged, HuaweiPodsBroadcastTrustPolicy.PACKAGE_BLUETOOTH))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(statusChanged, HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP))
+        assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(statusChanged, null))
+    }
 }

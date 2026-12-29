@@ -144,6 +144,8 @@ object HuaweiPodsBroadcastTrustPolicy {
             // 归到 BLUETOOTH_STATE 的话只信 com.android.bluetooth，App 侧触发就会被自己拒掉。
             HuaweiPodsAction.ACTION_UPDATE_PODS_NOTIFICATION,
             HuaweiPodsAction.ACTION_CANCEL_PODS_NOTIFICATION,
+            HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD,
+            HuaweiPodsAction.ACTION_HVS_STATUS_QUERY,
             HuaweiPodsAction.ACTION_GET_PODS_MAC ->
                 BroadcastActionDomain.APP_CONTROL
 
@@ -168,6 +170,7 @@ object HuaweiPodsBroadcastTrustPolicy {
             HuaweiPodsAction.ACTION_MODULE_BLUETOOTH_SERVICE_ALIVE,
             HuaweiPodsAction.ACTION_MODULE_MI_BLUETOOTH_SERVICE_ALIVE,
             HuaweiPodsAction.ACTION_COLOROS_POPUP_HOST_READY,
+            HuaweiPodsAction.ACTION_HVS_STATUS_CHANGED,
             HuaweiPodsAction.ACTION_PODS_MAC_RECEIVED,
             HuaweiPodsAction.ACTION_SHOW_PODS_UI ->
                 BroadcastActionDomain.BLUETOOTH_STATE
@@ -211,6 +214,7 @@ object HuaweiPodsBroadcastTrustPolicy {
     fun shouldAcceptBroadcast(action: String?, senderPackage: String?): Boolean {
         if (action.isNullOrBlank()) return false
         if (action == HuaweiPodsAction.ACTION_SHARED_CONTROL_REQUEST) return senderPackage == PACKAGE_APP
+        if (action == HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD) return senderPackage == PACKAGE_APP
         return when (resolveDomain(action)) {
             BroadcastActionDomain.APP_CONTROL ->
                 isTrustedAppControlSender(senderPackage) ||

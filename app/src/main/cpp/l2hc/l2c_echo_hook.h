@@ -28,6 +28,11 @@ void start_sdp_forge();
 void set_enabled(bool enabled);
 bool is_enabled();
 
+// 发送 Hiecho AudioMgmt 场景请求（msgid 2，svc 2 / cmd 1）。
+// 官方在空间音频低延迟模式下发 17（GAME），退出时恢复 0。
+// bd 为 6 字节蓝牙地址；函数会按原序及反序各试一次 l2cu_find_lcb_by_bd_addr。
+bool send_audio_scene(const uint8_t bd[6], uint8_t scene);
+
 }  // namespace echo
 }  // namespace l2hc
 

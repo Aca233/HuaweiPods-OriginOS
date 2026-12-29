@@ -62,6 +62,8 @@ fun SettingsPage(
     onL2hcBitrateKbpsChange: (Int) -> Unit = {},
     l2hcSampleRate96k: MutableState<Boolean> = mutableStateOf(false),
     onL2hcSampleRate96kChange: (Boolean) -> Unit = {},
+    hvsPackSummary: String = "",
+    onOpenHvsAssetPack: () -> Unit = {},
     onOpenTheme: () -> Unit = {},
     onOpenColorOsLiveAlertSettings: () -> Unit = {},
 ) {
@@ -273,6 +275,13 @@ fun SettingsPage(
                     items = l2hcSampleRateOptions,
                     selectedIndex = if (l2hcSampleRate96k.value) 1 else 0,
                     onSelectedIndexChange = { onL2hcSampleRate96kChange(it == 1) }
+                )
+                BasicComponent(
+                    title = stringResource(R.string.l2hc_hvs_pack_title),
+                    summary = hvsPackSummary.ifBlank {
+                        stringResource(R.string.l2hc_hvs_status_checking)
+                    },
+                    onClick = onOpenHvsAssetPack,
                 )
             }
         }

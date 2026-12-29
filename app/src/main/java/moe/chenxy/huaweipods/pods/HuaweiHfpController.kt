@@ -33,6 +33,7 @@ import moe.chenxy.huaweipods.hook.AudioRouteGateInput
 import moe.chenxy.huaweipods.hook.Log
 import moe.chenxy.huaweipods.hook.WearMediaCommand
 import moe.chenxy.huaweipods.hook.WearRemoveMediaAction
+import moe.chenxy.huaweipods.l2hc.L2hcHvsController
 import moe.chenxy.huaweipods.platform.RomFamily
 import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
 import moe.chenxy.huaweipods.smartaudio.OfficialImageIdentityBridge
@@ -720,6 +721,7 @@ object HuaweiHfpController {
             this.device = null
             this.context = null
             sessionRoute = HuaweiDeviceRoute.UNSUPPORTED
+            L2hcHvsController.onWearCountChanged(device.address, null)
             HuaweiL2capAncController.disconnect(device)
             Log.d(TAG, "Huawei HFP disconnected device=${device.address}")
         }
@@ -1144,6 +1146,43 @@ object HuaweiHfpController {
             update = update,
             token = writeToken,
         )
+        if (update.mode != null &&
+            L2hcHvsController.tryHandleSpatialMode(
+                currentContext,
+                currentDevice,
+                sessionRoute,
+                update.mode,
+            ) { ok ->
+                if (ok) {
+                    acceptFreeClip2WriteConfirmation(
+                        request,
+                        FreeClip2AudioState(mode = update.mode),
+                        source = "l2hc-hvs",
+                    )
+                } else {
+                    synchronized(sessionStateLock) {
+                        freeClip2AudioStateTracker.completeWrite(request.token, success = false)
+                    }
+                }
+            }
+        ) {
+            return
+        }
+        if (update.scene != null &&
+            L2hcHvsController.tryHandleSpatialScene(
+                currentContext,
+                currentDevice,
+                sessionRoute,
+                update.scene,
+            )
+        ) {
+            acceptFreeClip2WriteConfirmation(
+                request,
+                FreeClip2AudioState(scene = update.scene),
+                source = "l2hc-hvs",
+            )
+            return
+        }
         if (update.mode != null) {
             dispatchSmartAudioSpatialWrite(request, update.mode)
         } else {
@@ -1340,6 +1379,11 @@ object HuaweiHfpController {
         }
 
         val externalMode = mode.takeIf { pending == null }
+        if (externalMode != null) {
+            context?.let { ctx ->
+                L2hcHvsController.syncFromSmartAudioState(ctx, activeDevice, sessionRoute, externalMode)
+            }
+        }
         val update = FreeClip2AudioState(
             mode = externalMode,
             effect = resolvedEffect,
@@ -2870,7 +2914,15 @@ object HuaweiHfpController {
             freeClip2AudioStateTracker.stableRefreshSnapshot()
         }
         if (!pendingOnly) {
-            stableSnapshot?.let(::sendFreeClip2AudioState)
+            val snapshot = if (L2hcHvsController.isHvsControlling(currentDevice.address)) {
+                (stableSnapshot ?: FreeClip2AudioState()).copy(
+                    mode = L2hcHvsController.currentSpatialMode(),
+                    scene = L2hcHvsController.currentSpatialScene(),
+                )
+            } else {
+                stableSnapshot
+            }
+            snapshot?.let(::sendFreeClip2AudioState)
         }
         if (!force && now - lastFreeClip2AudioStateRequestAt < FREECLIP2_AUDIO_REFRESH_MIN_INTERVAL_MS) {
             return
@@ -2972,7 +3024,15 @@ object HuaweiHfpController {
                 Log.d(TAG, "FreeClip 2 stale audio query response ignored update=$update device=${request.address}")
                 return@accept
             }
-            sendFreeClip2AudioState(confirmed)
+            val effectiveConfirmed = if (L2hcHvsController.isHvsControlling(request.address)) {
+                confirmed.copy(
+                    mode = L2hcHvsController.currentSpatialMode(),
+                    scene = L2hcHvsController.currentSpatialScene(),
+                )
+            } else {
+                confirmed
+            }
+            sendFreeClip2AudioState(effectiveConfirmed)
             Log.i(TAG, "FreeClip 2 audio state confirmed update=$update device=${request.address}")
         }
         if (!request.pendingOnly || request.pendingUpdate?.mode != null || request.pendingUpdate?.scene != null) {
@@ -3172,6 +3232,7 @@ object HuaweiHfpController {
                 "Huawei in-ear state updated wornCount=${status.wornCount} inEar=${status.inEar} " +
                     "live2B25=${status.fromLive2B25} device=${device?.address}",
             )
+            L2hcHvsController.onWearCountChanged(device?.address, status.wornCount)
             applyColorOsAudioRoutePolicy()
         }
         if (!inEarChanged) return

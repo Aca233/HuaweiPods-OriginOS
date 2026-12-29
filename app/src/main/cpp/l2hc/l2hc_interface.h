@@ -32,6 +32,8 @@ uint32_t active_bitrate_kbps();
 // 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。
 // 用于判断采样率切换后 reconfig 是否让音频恢复（帧持续输出）。
 uint32_t ms_since_last_frame();
+// 距最近一次非静音 PCM 块的毫秒数；用于 HVS 播放起停，排除 A2DP 暂停尾部静音。
+uint32_t ms_since_last_audible();
 
 // 开发者选项的显示档位角色。显示表由「耳机声明的档位 + 固定 320/640/960
 // 中未声明的超频档」去重后生成，角色由档位在声明集合里的位置决定。

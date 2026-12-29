@@ -36,6 +36,16 @@ constexpr size_t kEcho1TlvLen = 3 + kEcho1Len;
 constexpr uint8_t kSvcServiceCap = 0x01;   // 服务能力列表
 constexpr uint8_t kCmdServiceCap = 0x01;
 constexpr uint8_t kMsgServiceCap = 0x01;    // msgid 1
+// AudioMgmt 场景请求（msgid 2）。对齐官方 HwAdapterServiceEx：
+// 非空间场景：16=MUSIC、17=GAME、0=默认；
+// 空间音频场景（HVS 开启）：普通应用=17（空间低延迟），游戏应用=21（空间游戏低延迟）。
+constexpr uint8_t kSvcAudioScene = 0x02;
+constexpr uint8_t kCmdAudioScene = 0x01;
+constexpr uint8_t kMsgAudioScene = 0x02;
+constexpr uint8_t kAudioSceneDefault = 0;
+constexpr uint8_t kAudioSceneMusic = 16;
+constexpr uint8_t kAudioSceneGame = 17;
+constexpr uint8_t kAudioSceneSpatialGame = 21;
 constexpr uint8_t kSvcDts = 0x04;           // DTS，含 AT 隧道
 constexpr uint8_t kSvcAudio = 0x08;         // 音频通路
 constexpr uint8_t kCmdAudioCap = 0x0a;

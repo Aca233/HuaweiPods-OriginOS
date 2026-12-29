@@ -4,10 +4,13 @@
 // 这里不挂钩任何栈内部逻辑 —— 握手在它自己的独立模块里，bind 时安装。
 //
 
+#include "hvs_stage.h"
 #include "l2hc_interface.h"
 
 #include <string.h>
 #include <time.h>
+
+#include <mutex>
 
 #include "codec_object.h"
 #include "l2hc_codec_info.h"
@@ -23,10 +26,14 @@ using port::Read;
 using port::Enqueue;
 using port::Allocate;
 
+std::mutex g_codec_mutex;
+
 constexpr uint32_t kChannels = 2;
 constexpr uint32_t kBits = 24;
 constexpr uint32_t kBytesPerSample = kBits / 8;
 constexpr uint32_t kIntervalMs = 10;
+constexpr bool kPacingLeadOn = true;
+constexpr uint32_t kPacingLeadFrames = 2;
 
 // 码率（kbps）。阶梯不是固定的，而是由*协商到的码率掩码*生成：
 // 掩码的档位表见 l2hc_codec_info.h（bit4..bit11 = 96/144/192/256/320/528/640/960）。
@@ -50,6 +57,27 @@ uint32_t g_ladder_size = 0;
 // 说明音频已恢复，不必再走物理断连重连（后者中断 2-3 秒更慢）。
 uint64_t g_last_emit_us = 0;
 
+// 最近一次收到非静音 PCM 块的单调时刻（微秒，0=尚无）。
+// A2DP 在播放器暂停后还会继续喂约 3 秒的静音 PCM 才 suspend，
+// 供 HVS 播放起停检测使用，避免暂停时长被尾部静音吞掉。
+uint64_t g_last_audible_us = 0;
+bool g_pcm_silent = true;
+uint64_t g_silence_start_us = 0;
+uint32_t g_silence_count = 0;
+
+bool pcm_block_is_silent(const uint8_t* data, uint32_t bytes) {
+    uint32_t i = 0;
+    for (; i + 8 <= bytes; i += 8) {
+        uint64_t v = 0;
+        memcpy(&v, data + i, sizeof(v));
+        if (v != 0) return false;
+    }
+    for (; i < bytes; ++i) {
+        if (data[i] != 0) return false;
+    }
+    return true;
+}
+
 // 自适应（档位 0）调参。源每 slot 写 10 ms 帧；一次 AVDT_WriteReq 失败
 // 意味着 ACL 写路径拥塞。持续失败就快速降档，长时间无失败才升一档。
 //
@@ -64,7 +92,6 @@ constexpr uint32_t kAbrQueuePanicTicks = 3;   // 连续 3 个 tick >=12 => 立�
 constexpr size_t kAbrQueueEmergency = 20;  // 200 ms TX 队列堆积 => 紧急降档
 constexpr size_t kAbrQueueCleanMax = 2;    // 允许升档的峰值队列上限
 constexpr uint64_t kAbrStepDownHoldoffUs = 2ULL * 1000 * 1000;  // 连续降档最小间隔 2 秒
-constexpr uint64_t kJitterToleranceUs = 2000; // 2 ms 定时抖动容差
 
 // 阶梯没建起来（还没有协商结果）时的兜底：参考抓包的 320 kbps。
 constexpr uint32_t kFallbackBitrate = 320;
@@ -149,7 +176,8 @@ void build_display() {
 
 uint32_t bitrate_for_mode(uint32_t mode) {
     if (g_display_size == 0) return kFallbackBitrate;
-    uint32_t index = mode < g_display_size ? mode : g_display_size - 1;
+    // 越界回退到第 0 项（自适应），避免误跑超频/最高档。
+    uint32_t index = mode < g_display_size ? mode : 0;
     return g_display[index][1];
 }
 
@@ -197,7 +225,7 @@ uint64_t now_us() {
 // 周期性 pacing 遥测的帧计数（每 1024 帧打点一次）。
 uint32_t raw_read_logs;
 
-void reset() {
+void reset_locked() {
     pcm_fill = 0;
     previous_tick = 0;
     pacing_clock = 0;
@@ -211,8 +239,15 @@ void reset() {
     abr_last_fail = 0;
     abr_clean_ticks = 0;
     abr_last_down = 0;
+    g_pcm_silent = true;
+    g_silence_start_us = 0;
     __atomic_store_n(&abr_reset_pending, false, __ATOMIC_RELAXED);
     packets.reset();
+}
+
+void reset() {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
+    reset_locked();
 }
 
 // 把一个码率应用到活编码器。由 init()、ABR tick 和 set_quality_mode() 调用。
@@ -299,12 +334,18 @@ void abr_evaluate(uint64_t now) {
     }
 }
 
-void cleanup() {
+void cleanup_locked() {
+    hvs::end_stream();
     vendor_close();
     read_pcm = nullptr;
     enqueue = nullptr;
     sample_rate = 0;
-    reset();
+    reset_locked();
+}
+
+void cleanup() {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
+    cleanup_locked();
 }
 
 uint32_t codec_rate(void* codec) {
@@ -336,7 +377,8 @@ uint16_t codec_bitrate_mask(void* codec) {
 }
 
 void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
-    cleanup();
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
+    cleanup_locked();
     if (!vendor_open()) return;
     sample_rate = codec_rate(codec);
     frame_samples = sample_rate >= 88200 ? 960 : 480;
@@ -351,82 +393,93 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
                                  : bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED));
     if (!vendor_configure(sample_rate, static_cast<int>(kBits), static_cast<int>(kChannels),
                           static_cast<int>(frame_samples), static_cast<int>(bitrate))) {
-        cleanup();
+        cleanup_locked();
         return;
     }
     read_pcm = read;
     enqueue = write;
     packets = Packetizer(mtu, allocate, write);
     port::note_encoder_rate(sample_rate);
-    // 每个会话从档位的基准速率起步；自适应沿最高档向下走，固定档原地不动。
-    //
     ladder_index = 0;
     __atomic_store_n(&active_bitrate, bitrate, __ATOMIC_RELAXED);
-    reset();
+    reset_locked();
+    hvs::begin_stream(sample_rate);
     info("l2hc_encoder_init", static_cast<int>(sample_rate), static_cast<int>(frame_samples));
-    // 协商结果单独打一行，便于核对「宣告的」与「实跑的」是否一致。
     info("l2hc_encoder_bitrate", static_cast<int>(bitrate),
          static_cast<int>(codec_bitrate_mask(codec)));
 }
 
 uint64_t interval_ms() { return kIntervalMs; }
-int effective_frame_size() { return static_cast<int>(packets.capacity()); }
+int effective_frame_size() {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
+    return static_cast<int>(packets.capacity());
+}
 
 void send_frames(uint64_t /*timestamp_us*/) {
-    // 现在按单调墙钟做 pacing；故意忽略栈的 timestamp 参数，
-    // 因为它 19 ms 的抖动会造成欠载。
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
     if (!vendor_ready() || !read_pcm || !enqueue || faulted) return;
     if (block_bytes == 0 || block_bytes > sizeof(pcm)) return;
 
-    // Android 17 的 A2DP enqueue tick 并不是稳定的 10 ms：实测约 92 次/秒，
-    // 每约 13 个 tick 有一个 19 ms 的空档（logcat 与 btsnoop 一致）。
-    // 因此每次回调发一帧只会得到约 92 帧/秒，而 RTP 每帧推进 480 采样 ->
-    // 约 44.7k 采样/秒，低于对方的 48 kHz 时钟。
-    // 这 7% 的缺口每隔几秒就把耳机 jitter buffer 抽空
-    // （就是听到的「每 4 秒断一下」）。
-    //
-    // 改成按单调墙钟 pacing：每次回调按实际经过的 10 ms slot 数发帧。
-    // 栈在漏掉的 tick 上没读，FMQ 里多缓冲的 PCM 正好拿来补上。
-    // 由于 AudioTrack 是实时写入，这会精确收敛到 100 帧/秒 = 48 kHz，
-    // 而且绝不会给没发出的音频推进 RTP。
-    //
     const uint64_t now = now_us();
+    if (pacing_clock == 0) pacing_clock = now;
+    uint64_t elapsed = now > pacing_clock ? now - pacing_clock : 0;
     const uint64_t slot = static_cast<uint64_t>(kIntervalMs) * 1000;
-    uint32_t due = 0;
-    if (pacing_clock == 0) {
-        pacing_clock = now >= slot ? now - slot : 0;
-        due = 1;
-    } else {
-        const int64_t delta = static_cast<int64_t>(now) - static_cast<int64_t>(pacing_clock);
-        if (delta > 100 * 1000 || delta < -100 * 1000) {
-            // 长时间停顿或时钟回跳：重新锚定到当前时刻，只发一帧新鲜帧。
-            pacing_clock = now >= slot ? now - slot : 0;
-            due = 1;
-        } else if (delta < static_cast<int64_t>(slot - kJitterToleranceUs)) {
-            return;
-        } else {
-            due = static_cast<uint32_t>((static_cast<uint64_t>(delta) + kJitterToleranceUs) / slot);
-        }
+    const bool resumed_after_pause = elapsed > 100 * 1000;
+    if (resumed_after_pause) {
+        pacing_clock = now;
+        elapsed = 0;
     }
+    const uint64_t lead = kPacingLeadOn
+            ? static_cast<uint64_t>(kPacingLeadFrames) * slot : 0;
+    const uint64_t target = now + lead;
+    const uint64_t ahead = target > pacing_clock ? target - pacing_clock : 0;
+    uint32_t due = resumed_after_pause
+            ? 1 : static_cast<uint32_t>((ahead + slot / 2) / slot);
     if (due == 0) return;
-    if (due > 4) due = 4;  // 限制单次回调的补帧量
+    if (due > 4) due = 4;
 
     uint32_t emitted = 0;
     for (uint32_t i = 0; i < due; ++i) {
         if (pcm_fill < block_bytes) {
             const uint32_t want = block_bytes - pcm_fill;
             const uint32_t got = read_pcm(pcm + pcm_fill, want);
-            if (got > want) {  // 绝不信任外部回调返回的计数
+            if (got > want) {
                 faulted = true;
                 return;
             }
-            ++raw_read_logs;  // pacing 遥测的帧计数
+            ++raw_read_logs;
             pcm_fill += got;
-            if (pcm_fill < block_bytes) break;  // 真的短读：保留部分数据，不推进时钟
+            if (pcm_fill < block_bytes) break;
         }
 
+        if (pcm_block_is_silent(pcm, block_bytes)) {
+            if (!g_pcm_silent) {
+                g_pcm_silent = true;
+                g_silence_start_us = now;
+                ++g_silence_count;
+                info("pcm_silence", 1, static_cast<int>(g_silence_count));
+            }
+        } else {
+            if (g_pcm_silent) {
+                if (g_silence_start_us != 0) {
+                    const uint64_t gap_ms = now > g_silence_start_us
+                            ? (now - g_silence_start_us) / 1000 : 0;
+                    info("pcm_silence", 0, static_cast<int>(gap_ms));
+                }
+                g_pcm_silent = false;
+                g_silence_start_us = 0;
+            }
+            __atomic_store_n(&g_last_audible_us, now, __ATOMIC_RELAXED);
+        }
+
+        alignas(8) uint8_t spatial_pcm[kMaxPcmBytes];
+        const uint8_t* encode_pcm = pcm;
+        if (hvs::process_24bit(pcm, spatial_pcm,
+                               block_bytes / (kChannels * kBytesPerSample), sample_rate)) {
+            encode_pcm = spatial_pcm;
+        }
         alignas(8) uint8_t out[kMaxFrameBytes];
-        const int size = vendor_encode(pcm, block_bytes, out, sizeof(out));
+        const int size = vendor_encode(encode_pcm, block_bytes, out, sizeof(out));
         pcm_fill = 0;
         if (size <= 0) {
             faulted = true;
@@ -459,6 +512,7 @@ void send_frames(uint64_t /*timestamp_us*/) {
 }
 
 void set_transmit_queue_length(size_t queue_length) {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
     tx_queue_len = queue_length;
     if (queue_length > abr_peak_queue) abr_peak_queue = queue_length;
     if (queue_length >= kAbrQueueWarn) ++abr_high_ticks;
@@ -474,20 +528,19 @@ const port::EncoderInterface kInterface{
 }  // namespace
 
 void set_quality_mode(uint32_t mode) {
-    // 显示表条目数可变（声明档 + 超频档），上限由容量约束；越界回自适应。
-    const uint32_t safe = mode < kDisplayCapacity ? mode : 0U;
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
+    uint32_t safe = mode < kDisplayCapacity ? mode : 0U;
+    if (g_display_size > 0 && safe >= g_display_size) safe = 0U;
     __atomic_store_n(&quality_mode, safe, __ATOMIC_RELAXED);
-    // 当流正在播放时，开发者选项的改动应当无需重连就能听到。
-    // 重置自适应状态并立即应用新的基准速率；下次会话 init() 也会重新应用。
-    //
-    __atomic_store_n(&ladder_index, 0U, __ATOMIC_RELAXED);
+    ladder_index = 0;
     __atomic_store_n(&abr_reset_pending, true, __ATOMIC_RELEASE);
     if (vendor_ready()) apply_bitrate(bitrate_for_mode(safe));
 }
 
 void set_target_bitrate_kbps(uint32_t kbps) {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
     __atomic_store_n(&target_bitrate_override, kbps, __ATOMIC_RELAXED);
-    __atomic_store_n(&ladder_index, 0U, __ATOMIC_RELAXED);
+    ladder_index = 0;
     __atomic_store_n(&abr_reset_pending, true, __ATOMIC_RELEASE);
     if (vendor_ready()) {
         const uint32_t next_kbps =
@@ -501,6 +554,7 @@ int32_t current_bitrate_bps() {
 }
 
 size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity) {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
     const uint32_t n = g_ladder_size;
     const size_t count = n < capacity ? static_cast<size_t>(n) : capacity;
     if (out) {
@@ -510,6 +564,7 @@ size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity) {
 }
 
 size_t display_entries_snapshot(uint32_t* out, size_t capacity) {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
     const size_t count = g_display_size < capacity ? static_cast<size_t>(g_display_size) : capacity;
     for (size_t i = 0; i < count; ++i) {
         out[i * 2] = g_display[i][0];
@@ -519,8 +574,9 @@ size_t display_entries_snapshot(uint32_t* out, size_t capacity) {
 }
 
 uint32_t bitrate_for_display_mode(uint32_t mode) {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
     if (g_display_size == 0) return kFallbackBitrate;
-    uint32_t index = mode < g_display_size ? mode : g_display_size - 1;
+    uint32_t index = mode < g_display_size ? mode : 0;
     return g_display[index][1];
 }
 
@@ -528,9 +584,6 @@ uint32_t active_bitrate_kbps() {
     return __atomic_load_n(&active_bitrate, __ATOMIC_RELAXED);
 }
 
-// 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。
-// Java 在采样率切换后轮询：数值持续很小说明 reconfig 已自愈，
-// 长时间不回落说明栈停了 PCM 采集线程、需要物理重连兜底。
 uint32_t ms_since_last_frame() {
     const uint64_t last = __atomic_load_n(&g_last_emit_us, __ATOMIC_RELAXED);
     if (last == 0) return 0xffffffffu;
@@ -540,7 +593,17 @@ uint32_t ms_since_last_frame() {
     return delta_ms > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(delta_ms);
 }
 
+uint32_t ms_since_last_audible() {
+    const uint64_t last = __atomic_load_n(&g_last_audible_us, __ATOMIC_RELAXED);
+    if (last == 0) return 0xffffffffu;
+    const uint64_t now = now_us();
+    if (now <= last) return 0;
+    const uint64_t delta_ms = (now - last) / 1000;
+    return delta_ms > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(delta_ms);
+}
+
 const port::EncoderInterface* bind(const port::StackApi& stack) {
+    std::lock_guard<std::mutex> lock(g_codec_mutex);
     if (!stack.allocate || !vendor_is_loaded()) {
         info("l2hc_vendor_not_prepared", stack.allocate != nullptr ? 1 : 0, 0);
         return nullptr;

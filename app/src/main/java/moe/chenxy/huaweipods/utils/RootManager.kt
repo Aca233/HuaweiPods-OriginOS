@@ -1,9 +1,20 @@
 package moe.chenxy.huaweipods.utils
 
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
+
+data class RootCommandResult(
+    val exitCode: Int,
+    val stdout: String,
+    val stderr: String,
+) {
+    val isSuccess: Boolean get() = exitCode == 0
+}
 
 object RootManager {
     private val packageNameRegex = Regex("^[A-Za-z0-9_.]+$")
+    private const val MAX_OUTPUT_BYTES = 64 * 1024
     private val restartOrder = listOf(
         "com.heytap.accessory",
         "com.heytap.mydevices",
@@ -23,16 +34,57 @@ object RootManager {
         }.getOrDefault(false)
     }
 
-    private fun runRootCommand(command: String, timeoutSeconds: Long): Boolean {
-        val process = ProcessBuilder("su", "-c", command).start()
-        return if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            process.waitFor(PROCESS_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            false
-        } else {
-            process.exitValue() == 0
+    fun executeCommand(command: String, timeoutSeconds: Long = 30L): RootCommandResult {
+        return runCatching {
+            val process = ProcessBuilder("su", "-c", command).start()
+            val outBytes = ByteArrayOutputStream()
+            val errBytes = ByteArrayOutputStream()
+            val outThread = Thread { readBounded(process.inputStream, outBytes) }.apply {
+                isDaemon = true
+                start()
+            }
+            val errThread = Thread { readBounded(process.errorStream, errBytes) }.apply {
+                isDaemon = true
+                start()
+            }
+            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                process.waitFor(PROCESS_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                outThread.join(500L)
+                errThread.join(500L)
+                return RootCommandResult(-1, "", "timeout")
+            }
+            outThread.join(1_000L)
+            errThread.join(1_000L)
+            RootCommandResult(
+                exitCode = process.exitValue(),
+                stdout = outBytes.toString(Charsets.UTF_8.name()),
+                stderr = errBytes.toString(Charsets.UTF_8.name()),
+            )
+        }.getOrElse { error ->
+            RootCommandResult(-1, "", error.message.orEmpty())
         }
     }
+
+    private fun readBounded(input: InputStream, target: ByteArrayOutputStream) {
+        runCatching {
+            val buffer = ByteArray(4096)
+            var remaining = MAX_OUTPUT_BYTES
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                if (remaining > 0) {
+                    val toWrite = read.coerceAtMost(remaining)
+                    target.write(buffer, 0, toWrite)
+                    remaining -= toWrite
+                }
+            }
+        }
+    }
+
+    private fun runRootCommand(command: String, timeoutSeconds: Long): Boolean =
+        executeCommand(command, timeoutSeconds).isSuccess
 
     /** 先停止界面消费者，最后重启蓝牙生产者，避免新旧 Hook 在重连期间交叉工作。 */
     internal fun orderedRestartTargets(packages: Collection<String>): List<String> {

@@ -55,5 +55,7 @@ bool vendor_configure(uint32_t rate, int bits, int channels, int frame, int bitr
 int vendor_encode(const uint8_t* pcm, uint32_t bytes, uint8_t* out, uint32_t capacity);
 bool vendor_is_loaded();
 bool vendor_ready();
+// 0 = none, 1 = external (/data/misc/bluetooth/libl2hcV2.so), 2 = builtin (APK sibling)
+int vendor_source();
 
 }  // namespace l2hc

@@ -46,6 +46,7 @@ object L2hcBluetoothHook : HookContext() {
     private val rateCorrectTries = ConcurrentHashMap<String, Int>()
     private val reconfigObserving = ConcurrentHashMap.newKeySet<String>()
     private val pendingReconnect = ConcurrentHashMap.newKeySet<String>()
+    private val activeL2hcDevices = ConcurrentHashMap<String, Int>()
     private val autoSelectPolicy = L2hcAutoSelectPolicy()
     private val internalSetCodecPreference = ThreadLocal.withInitial { false }
 
@@ -103,16 +104,42 @@ object L2hcBluetoothHook : HookContext() {
 
     override fun onClose() {
         acceptingCallbacks.set(false)
+        L2hcHvsController.close()
         mainHandler.removeCallbacksAndMessages(null)
+        activeL2hcDevices.clear()
         autoSelectPolicy.clearAll()
         hostContext = null
         cachedA2dpService = null
     }
 
+    internal fun isDeviceUsingL2hc(address: String?): Boolean {
+        if (address.isNullOrBlank()) return false
+        return activeL2hcDevices.containsKey(address.uppercase())
+    }
+
+    internal fun syncHvsRateGuard(device: BluetoothDevice, hold48k: Boolean) {
+        val wantHz = if (hold48k) L2hcConstants.SAMPLE_RATE_48K else configuredRateHz()
+        L2hcNative.setRateHz(wantHz)
+        runCatching {
+            val status = codecStatus(device) ?: return
+            val current = status.codecConfig ?: return
+            if (!L2hcConstants.matches(current)) return
+            val currentHz = highestRateHz(current.sampleRate)
+            if (currentHz == wantHz) return
+            rateRenegoAt[device.address] = System.currentTimeMillis()
+            if (forceRateHz(device, status, wantHz)) {
+                observeReconfigOrReconnect(device)
+            }
+        }.onFailure {
+            Log.w(TAG, "syncHvsRateGuard failed hold48k=$hold48k", it)
+        }
+    }
+
     private fun applyConfig(triggerRenego: Boolean) {
         val cfg = ConfigManager.current()
         L2hcNative.setTargetBitrateKbps(cfg.l2hcBitrateKbps)
-        val wantHz = if (cfg.l2hcSampleRate96k) L2hcConstants.SAMPLE_RATE_96K else L2hcConstants.SAMPLE_RATE_48K
+        val activeAddr = runCatching { activeDevice()?.address }.getOrNull()
+        val wantHz = configuredRateHzFor(activeAddr)
         L2hcNative.setRateHz(wantHz)
         L2hcNative.setEnabled(cfg.l2hcEnabled)
 
@@ -157,6 +184,7 @@ object L2hcBluetoothHook : HookContext() {
         val app = currentApplicationOrNull()
         if (app != null) {
             hostContext = app
+            L2hcHvsController.configure(app, mainHandler)
             registerReceivers(app)
             return
         }
@@ -177,6 +205,16 @@ object L2hcBluetoothHook : HookContext() {
                     applyConfig(triggerRenego = true)
                     return
                 }
+                if (action == HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD) {
+                    if (!HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action, sender)) return
+                    L2hcHvsController.reloadAssetsAndBroadcast(ctx ?: context)
+                    return
+                }
+                if (action == HuaweiPodsAction.ACTION_HVS_STATUS_QUERY) {
+                    if (!HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action, sender)) return
+                    L2hcHvsController.broadcastStatus(ctx ?: context)
+                    return
+                }
                 if (action == L2hcConstants.ACTION_QUALITY_SET || action == L2hcConstants.ACTION_QUALITY_QUERY) {
                     if (sender != PACKAGE_SETTINGS && sender != PACKAGE_WIRELESS_SETTINGS) return
                     val mode = if (action == L2hcConstants.ACTION_QUALITY_SET) {
@@ -190,6 +228,8 @@ object L2hcBluetoothHook : HookContext() {
         }
         val filter = IntentFilter().apply {
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_CONFIG_CHANGED)
+            addHuaweiPodsAction(HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD)
+            addHuaweiPodsAction(HuaweiPodsAction.ACTION_HVS_STATUS_QUERY)
             addAction(L2hcConstants.ACTION_QUALITY_SET)
             addAction(L2hcConstants.ACTION_QUALITY_QUERY)
         }
@@ -272,11 +312,12 @@ object L2hcBluetoothHook : HookContext() {
             reconfigObserving.remove(addr)
             rateCorrectTries.remove(addr)
             rateCorrectAt.remove(addr)
+            activeL2hcDevices.remove(addr.uppercase())
             if (pendingReconnect.contains(addr)) {
                 Log.i(TAG, "reconnecting A2DP after stalled rate switch addr=$addr")
                 mainHandler.postDelayed({
                     runCatching {
-                        val targetRate = sampleRateBit(configuredRateHz())
+                        val targetRate = sampleRateBit(configuredRateHzFor(addr))
                         lastSeenRate[addr] = targetRate
                         reconnectQuietUntil[addr] = System.currentTimeMillis() + RECONNECT_QUIET_MS
                         connectA2dp(device)
@@ -287,6 +328,7 @@ object L2hcBluetoothHook : HookContext() {
                     }
                 }, 800L)
             } else {
+                L2hcHvsController.onDeviceDisconnected(addr)
                 autoSelectPolicy.onDisconnected(addr)
             }
             return
@@ -311,7 +353,16 @@ object L2hcBluetoothHook : HookContext() {
     private fun onCodecConfig(device: BluetoothDevice, status: BluetoothCodecStatus) {
         trySelectL2hc(device, "codec_cb")
         val current = status.codecConfig ?: return
-        if (!L2hcConstants.matches(current)) return
+        val isL2hc = L2hcConstants.matches(current)
+        val addrKey = device.address.uppercase()
+        if (isL2hc) {
+            activeL2hcDevices[addrKey] = highestRateHz(current.sampleRate).takeIf { it != 0 }
+                ?: L2hcConstants.SAMPLE_RATE_48K
+        } else {
+            activeL2hcDevices.remove(addrKey)
+        }
+        L2hcHvsController.onL2hcCodecState(device, isL2hc)
+        if (!isL2hc) return
 
         hostContext?.let(::broadcastState)
         handleRateSwitchAndCorrection(device, status, current)
@@ -359,7 +410,7 @@ object L2hcBluetoothHook : HookContext() {
             rateRenegoAt[addr] = now
             observeReconfigOrReconnect(device)
         } else {
-            val preferHz = configuredRateHz()
+            val preferHz = configuredRateHzFor(addr)
             val chosenHz = highestRateHz(rate)
             if (preferHz != 0 && chosenHz != preferHz) {
                 val n = rateCorrectTries[addr] ?: 0
@@ -427,7 +478,7 @@ object L2hcBluetoothHook : HookContext() {
             if (prev != null && now - prev < 1500L) return
             lastSelectAt[addr] = now
 
-            val selectedBit = sampleRateBit(configuredRateHz())
+            val selectedBit = sampleRateBit(configuredRateHzFor(addr))
             mainHandler.post {
                 runCatching {
                     setCodecConfigPreference(
@@ -444,6 +495,13 @@ object L2hcBluetoothHook : HookContext() {
 
     private fun configuredRateHz(): Int =
         if (ConfigManager.l2hcSampleRate96k()) L2hcConstants.SAMPLE_RATE_96K else L2hcConstants.SAMPLE_RATE_48K
+
+    private fun configuredRateHzFor(address: String?): Int =
+        if (L2hcHvsController.isHolding48kFor(address)) {
+            L2hcConstants.SAMPLE_RATE_48K
+        } else {
+            configuredRateHz()
+        }
 
     private fun setQualityMode(context: Context, candidate: Int) {
         val pairs = L2hcNative.displayEntries()

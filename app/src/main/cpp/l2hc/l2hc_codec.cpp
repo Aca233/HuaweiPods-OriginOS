@@ -12,6 +12,7 @@
 
 #include <string.h>
 
+#include "hvs_hid_hook.h"
 #include "l2c_echo_hook.h"
 #include "l2hc_codec_info.h"
 #include "l2hc_codec_state.h"
@@ -32,6 +33,7 @@ bool bind_encoder(const port::StackApi& stack) {
     }
     // 在 bind_encoder 验证编码器已就绪后再安装 Hiecho 握手（SDP 伪造延后至 on_stack_ready）。
     echo::install(stack);
+    hvs_hid::install(stack);
     observed_encoder = *encoder;
     port::info("l2hc_encoder_bound", 0, 0);
     return true;
