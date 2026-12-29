@@ -96,4 +96,51 @@ class OriginOsAtomicIslandPolicyTest {
         assertEquals(originOsIslandProgressColors(16), normal)
         assertEquals(originOsIslandProgressColors(5), low)
     }
+
+    @Test
+    fun `encodes and decodes spatial audio IPC extra as String extraValue matching HuaweiHfpController`() {
+        assertEquals("off", encodeOriginOsSpatialExtra(FreeClip2SpatialAudioMode.OFF))
+        assertEquals("fixed", encodeOriginOsSpatialExtra(FreeClip2SpatialAudioMode.FIXED))
+        assertEquals("head_tracking", encodeOriginOsSpatialExtra(FreeClip2SpatialAudioMode.HEAD_TRACKING))
+
+        FreeClip2SpatialAudioMode.entries.forEach { mode ->
+            assertEquals(mode, decodeOriginOsSpatialExtra(encodeOriginOsSpatialExtra(mode)))
+        }
+        assertEquals(null, decodeOriginOsSpatialExtra(null))
+        assertEquals(null, decodeOriginOsSpatialExtra("1"))
+    }
+
+    @Test
+    fun `uses verified SuperX subText key and capsule colors for permanent action button`() {
+        assertEquals("notification.superx.baseInfos.subText", ORIGIN_ISLAND_SUB_TEXT_KEY)
+        assertEquals("notification.superx.baseInfos.subCapsuleBgColor", ORIGIN_ISLAND_SUB_CAPSULE_BG_COLOR_KEY)
+        assertEquals("notification.superx.baseInfos.subTextColor", ORIGIN_ISLAND_SUB_TEXT_COLOR_KEY)
+        assertEquals("notification.superx.baseInfos.subInfoClickResp", ORIGIN_ISLAND_SUB_CLICK_RESP_KEY)
+        assertEquals(0xFF276CFF.toInt(), ORIGIN_ISLAND_SUB_CAPSULE_BG_COLOR)
+        assertEquals(0xFFFFFFFF.toInt(), ORIGIN_ISLAND_SUB_TEXT_COLOR)
+    }
+
+    @Test
+    fun `falls back to CREATE operation when dismissed from system or forceCreate requested`() {
+        assertEquals(
+            ORIGIN_ISLAND_OP_CREATE,
+            resolveOriginOsPermanentOperation(trackedActive = false, stillPresentInSystem = false),
+        )
+        assertEquals(
+            ORIGIN_ISLAND_OP_UPDATE,
+            resolveOriginOsPermanentOperation(trackedActive = true, stillPresentInSystem = true),
+        )
+        assertEquals(
+            ORIGIN_ISLAND_OP_UPDATE,
+            resolveOriginOsPermanentOperation(trackedActive = true, stillPresentInSystem = null),
+        )
+        assertEquals(
+            ORIGIN_ISLAND_OP_CREATE,
+            resolveOriginOsPermanentOperation(trackedActive = true, stillPresentInSystem = false),
+        )
+        assertEquals(
+            ORIGIN_ISLAND_OP_CREATE,
+            resolveOriginOsPermanentOperation(trackedActive = true, stillPresentInSystem = true, forceCreate = true),
+        )
+    }
 }

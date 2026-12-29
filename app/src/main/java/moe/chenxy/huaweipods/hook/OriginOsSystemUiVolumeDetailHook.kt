@@ -410,7 +410,10 @@ internal object OriginOsSystemUiVolumeDetailHook : HookContext() {
                         address = target.address,
                         route = target.route,
                     ) {
-                        putExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, mode.protocolValue)
+                        putExtra(
+                            HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE,
+                            encodeOriginOsSpatialExtra(mode),
+                        )
                     }
                 }
                 notifyStrategyChanged(strategy)
@@ -549,8 +552,8 @@ internal object OriginOsSystemUiVolumeDetailHook : HookContext() {
                     }
                 }
                 HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED -> {
-                    val mode = FreeClip2SpatialAudioMode.fromProtocolValue(
-                        intent.getIntExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, -1),
+                    val mode = decodeOriginOsSpatialExtra(
+                        intent.getStringExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE),
                     )
                     if (address != null && mode != null) {
                         val delta = store.onSpatialChanged(address, displayName, resolvedRoute, mode, nowMs, cached)

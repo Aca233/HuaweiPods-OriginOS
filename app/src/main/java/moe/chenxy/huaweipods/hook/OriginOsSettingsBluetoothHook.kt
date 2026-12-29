@@ -83,6 +83,11 @@ internal object OriginOsSettingsBatteryText {
         return parts.takeIf { it.isNotEmpty() }?.joinToString("  ")
     }
 
+    fun shouldRewriteConnectionSummary(
+        isConnected: Boolean?,
+        rawSummary: String?,
+    ): Boolean = isConnected == true && !rawSummary.isNullOrBlank()
+
     /**
      * Rewrites OriginOS 7 `CachedBluetoothDevice.getConnectionSummary(boolean)` output so the
      * paired device list shows OriginOS-native L/R/Case battery on a second line (matching vivo
@@ -217,6 +222,12 @@ internal object OriginOsSettingsBluetoothHook : HookContext() {
             if (raw.isBlank()) return@hookAfter
             val cached = instance ?: return@hookAfter
             runCatching {
+                val isConnected = runCatching {
+                    cached.method("isConnected").invoke(cached) as? Boolean
+                }.getOrNull()
+                if (!OriginOsSettingsBatteryText.shouldRewriteConnectionSummary(isConnected, raw)) {
+                    return@runCatching
+                }
                 val device = cached.field("mDevice").get(cached) as? BluetoothDevice ?: return@runCatching
                 val battery = resolveThreePartBattery(device) ?: return@runCatching
                 val rewritten = OriginOsSettingsBatteryText.rewriteConnectionSummary(

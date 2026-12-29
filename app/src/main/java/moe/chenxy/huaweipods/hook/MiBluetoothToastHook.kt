@@ -784,8 +784,8 @@ object MiBluetoothToastHook : HookContext() {
                                 }
                                 HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED -> {
                                     val address = intent.getStringExtra("address") ?: return@runCatching
-                                    val mode = FreeClip2SpatialAudioMode.fromProtocolValue(
-                                        intent.getIntExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, -1),
+                                    val mode = decodeOriginOsSpatialExtra(
+                                        intent.getStringExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE),
                                     ) ?: return@runCatching
                                     latestSpatialModes[address] = mode
                                     if (isOriginOsHost && ConfigManager.persistentNotificationEnabled()) {

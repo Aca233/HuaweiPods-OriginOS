@@ -47,9 +47,38 @@ internal const val ORIGIN_ISLAND_RIGHT_TEMPLATE_TEXT = 4
 internal const val ORIGIN_ISLAND_SUBINFO_BUTTON = 2
 internal const val ORIGIN_ISLAND_SUBINFO_PROGRESS = 5
 
+/** Exact SuperX `subInfo = 2` button keys verified in `SystemUIPlugin` & `VivoOppManager`. */
+internal const val ORIGIN_ISLAND_SUB_TEXT_KEY = "notification.superx.baseInfos.subText"
+internal const val ORIGIN_ISLAND_SUB_CAPSULE_BG_COLOR_KEY = "notification.superx.baseInfos.subCapsuleBgColor"
+internal const val ORIGIN_ISLAND_SUB_TEXT_COLOR_KEY = "notification.superx.baseInfos.subTextColor"
+internal const val ORIGIN_ISLAND_SUB_CLICK_RESP_KEY = "notification.superx.baseInfos.subInfoClickResp"
+internal const val ORIGIN_ISLAND_SUB_CAPSULE_BG_COLOR = 0xFF276CFF.toInt()
+internal const val ORIGIN_ISLAND_SUB_TEXT_COLOR = 0xFFFFFFFF.toInt()
+
 internal const val ORIGIN_ISLAND_CONNECT_SHOW_TIME_SEC = 3
 internal const val ORIGIN_ISLAND_PERMANENT_PRIORITY = 4
 internal const val ORIGIN_ISLAND_LOW_BATTERY_THRESHOLD = 15
+
+internal fun encodeOriginOsSpatialExtra(mode: FreeClip2SpatialAudioMode): String = mode.extraValue
+
+internal fun decodeOriginOsSpatialExtra(raw: String?): FreeClip2SpatialAudioMode? =
+    FreeClip2SpatialAudioMode.fromExtraValue(raw)
+
+/**
+ * Chooses SuperX `operation` (`0` = CREATE, `1` = UPDATE).
+ *
+ * `VivoSuperXNotificationManager` rejects `op = 1` with 2208/2209 once the user dismisses the
+ * island or the record is absent; falling back to `op = 0` clears `mManualDeleteList` cleanly.
+ */
+internal fun resolveOriginOsPermanentOperation(
+    trackedActive: Boolean,
+    stillPresentInSystem: Boolean?,
+    forceCreate: Boolean = false,
+): Int = if (!forceCreate && trackedActive && stillPresentInSystem != false) {
+    ORIGIN_ISLAND_OP_UPDATE
+} else {
+    ORIGIN_ISLAND_OP_CREATE
+}
 
 internal enum class OriginOsIslandActionKind {
     CYCLE_ANC,
@@ -300,6 +329,7 @@ internal object OriginOsAtomicIslandBridge {
         route: HuaweiDeviceRoute,
         prefs: SharedPreferences,
         clickPendingIntent: PendingIntent,
+        forceCreate: Boolean = false,
     ): Boolean {
         val address = device.address
         if (address.isBlank()) return false
@@ -318,11 +348,16 @@ internal object OriginOsAtomicIslandBridge {
                 chinese = chinese,
             )
             val actionSpec = resolveOriginOsIslandAction(route, ancMode, spatialMode, chinese)
-            val operation = if (address in activePermanentAddresses) {
-                ORIGIN_ISLAND_OP_UPDATE
-            } else {
-                ORIGIN_ISLAND_OP_CREATE
+            val liveTag = "$LIVE_TAG_PREFIX$address"
+            val stillPresent = isLiveIslandPresent(manager, liveTag)
+            if (stillPresent == false) {
+                activePermanentAddresses.remove(address)
             }
+            val operation = resolveOriginOsPermanentOperation(
+                trackedActive = address in activePermanentAddresses,
+                stillPresentInSystem = stillPresent,
+                forceCreate = forceCreate,
+            )
 
             val baseInfos = Bundle().apply {
                 putParcelable("notification.superx.baseInfos.icon", islandIcon)
@@ -347,8 +382,10 @@ internal object OriginOsAtomicIslandBridge {
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                         )
                         putInt("notification.superx.baseInfos.subInfo", ORIGIN_ISLAND_SUBINFO_BUTTON)
-                        putCharSequence("notification.superx.baseInfos.subInfoText", actionSpec.label)
-                        putParcelable("notification.superx.baseInfos.subInfoClickResp", actionPi)
+                        putString(ORIGIN_ISLAND_SUB_TEXT_KEY, actionSpec.label)
+                        putInt(ORIGIN_ISLAND_SUB_CAPSULE_BG_COLOR_KEY, ORIGIN_ISLAND_SUB_CAPSULE_BG_COLOR)
+                        putInt(ORIGIN_ISLAND_SUB_TEXT_COLOR_KEY, ORIGIN_ISLAND_SUB_TEXT_COLOR)
+                        putParcelable(ORIGIN_ISLAND_SUB_CLICK_RESP_KEY, actionPi)
                     }
                     OriginOsIslandActionKind.CYCLE_SPATIAL -> {
                         val nextMode = actionSpec.nextSpatialMode ?: FreeClip2SpatialAudioMode.FIXED
@@ -357,7 +394,10 @@ internal object OriginOsAtomicIslandBridge {
                             setIdentifier("OriginIslandSpatial$address")
                             putExtra("address", address)
                             putExtra("device_name", deviceRawName)
-                            putExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, nextMode.protocolValue)
+                            putExtra(
+                                HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE,
+                                encodeOriginOsSpatialExtra(nextMode),
+                            )
                             encodeHuaweiDeviceRouteForBroadcast(route)?.let {
                                 putExtra(HuaweiPodsAction.EXTRA_DEVICE_ROUTE, it)
                             }
@@ -370,8 +410,10 @@ internal object OriginOsAtomicIslandBridge {
                             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                         )
                         putInt("notification.superx.baseInfos.subInfo", ORIGIN_ISLAND_SUBINFO_BUTTON)
-                        putCharSequence("notification.superx.baseInfos.subInfoText", actionSpec.label)
-                        putParcelable("notification.superx.baseInfos.subInfoClickResp", actionPi)
+                        putString(ORIGIN_ISLAND_SUB_TEXT_KEY, actionSpec.label)
+                        putInt(ORIGIN_ISLAND_SUB_CAPSULE_BG_COLOR_KEY, ORIGIN_ISLAND_SUB_CAPSULE_BG_COLOR)
+                        putInt(ORIGIN_ISLAND_SUB_TEXT_COLOR_KEY, ORIGIN_ISLAND_SUB_TEXT_COLOR)
+                        putParcelable(ORIGIN_ISLAND_SUB_CLICK_RESP_KEY, actionPi)
                     }
                     OriginOsIslandActionKind.NONE -> {
                         val level = vivoAggregateBatteryLevel(battery)
@@ -488,6 +530,10 @@ internal object OriginOsAtomicIslandBridge {
     fun clearSessionState() {
         activePermanentAddresses.clear()
     }
+
+    private fun isLiveIslandPresent(manager: NotificationManager, tag: String): Boolean? = runCatching {
+        manager.activeNotifications.any { it.id == LIVE_NOTIFICATION_ID && it.tag == tag }
+    }.getOrNull()
 
     private fun sendFinishHint(
         context: Context,

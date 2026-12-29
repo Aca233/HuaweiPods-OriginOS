@@ -1,7 +1,9 @@
 package moe.chenxy.huaweipods.hook
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OriginOsSettingsBatteryTextTest {
@@ -49,5 +51,15 @@ class OriginOsSettingsBatteryTextTest {
                 chinese = true,
             ),
         )
+    }
+
+    @Test
+    fun `guards connection summary rewrite on active connected state`() {
+        assertTrue(OriginOsSettingsBatteryText.shouldRewriteConnectionSummary(true, "已连接，用于通话和媒体"))
+        assertFalse(OriginOsSettingsBatteryText.shouldRewriteConnectionSummary(false, "正在连接..."))
+        assertFalse(OriginOsSettingsBatteryText.shouldRewriteConnectionSummary(false, "正在断开连接..."))
+        assertFalse(OriginOsSettingsBatteryText.shouldRewriteConnectionSummary(null, "已配对"))
+        assertFalse(OriginOsSettingsBatteryText.shouldRewriteConnectionSummary(true, ""))
+        assertFalse(OriginOsSettingsBatteryText.shouldRewriteConnectionSummary(true, "   "))
     }
 }
