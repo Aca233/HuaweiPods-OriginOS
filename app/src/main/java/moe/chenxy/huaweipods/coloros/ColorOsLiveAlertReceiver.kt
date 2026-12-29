@@ -386,6 +386,58 @@ class ColorOsLiveAlertReceiver : BroadcastReceiver() {
             liveAlertContentIntent(context, card),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val chipText = colorOsLiveAlertChipText(left, right, case)
+        val liveAlertActions = mutableListOf<LiveAlertActionSpec>()
+        // 降噪：按机型能力提供「关 → 降噪 → 通透」循环切换，按钮文字标明下一档。
+        val nextNoise = colorOsLiveAlertNextNoiseMode(card.route, card.noiseMode)
+        if (nextNoise != null && card.address.isNotBlank()) {
+            ColorOsLiveAlertActionReceiver.cycleNoiseModeIntent(
+                context,
+                card.address,
+                card.route,
+                nextNoise,
+            )?.let {
+                liveAlertActions += LiveAlertActionSpec(
+                    label = colorOsLiveAlertNoiseActionLabel(context, nextNoise),
+                    pendingIntent = it,
+                )
+            }
+        }
+        // 支持低时延的型号在卡片上提供一键切换；状态取模块记录的最近一次写入结果。
+        val route = card.route
+        val subText: String? = if (route == null || !route.supportsLowLatencyControl || card.address.isBlank()) {
+            card.noiseMode?.takeIf { it.isKnown() }?.let { colorOsLiveAlertNoiseLabel(context, it) }
+        } else {
+            val lowLatency = LowLatencyPrefs.desiredOrNull(prefs, card.address, route) ?: false
+            val action = ColorOsLiveAlertActionReceiver.toggleLowLatencyIntent(
+                context,
+                card.address,
+                route,
+                enabled = !lowLatency,
+            )
+            if (action == null) {
+                null
+            } else {
+                liveAlertActions += LiveAlertActionSpec(
+                    label = context.getString(
+                        if (lowLatency) R.string.coloros_live_alert_low_latency_off
+                        else R.string.coloros_live_alert_low_latency_on,
+                    ),
+                    pendingIntent = action,
+                )
+                buildList {
+                    card.noiseMode?.takeIf { it.isKnown() }?.let {
+                        add(colorOsLiveAlertNoiseLabel(context, it))
+                    }
+                    add(
+                        context.getString(
+                            if (lowLatency) R.string.coloros_live_alert_low_latency_state_on
+                            else R.string.coloros_live_alert_low_latency_state_off,
+                        ),
+                    )
+                }.joinToString(" · ")
+            }
+        }
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setLiveAlertDeviceIcon(largeIcon)
             .setContentTitle(card.title)
@@ -399,54 +451,18 @@ class ColorOsLiveAlertReceiver : BroadcastReceiver() {
             .setVisibility(colorOsLiveAlertVisibility(ConfigManager.lockscreenNotificationEnabled()))
             .setLargeIcon(largeIcon)
             .apply {
-                // 降噪：按机型能力提供「关 → 降噪 → 通透」循环切换，按钮文字标明下一档。
-                val nextNoise = colorOsLiveAlertNextNoiseMode(card.route, card.noiseMode)
-                if (nextNoise != null && card.address.isNotBlank()) {
-                    ColorOsLiveAlertActionReceiver.cycleNoiseModeIntent(
-                        context,
-                        card.address,
-                        card.route,
-                        nextNoise,
-                    )?.let { addAction(0, colorOsLiveAlertNoiseActionLabel(context, nextNoise), it) }
-                }
-                // 支持低时延的型号在卡片上提供一键切换；状态取模块记录的最近一次写入结果。
-                val route = card.route
-                if (route == null || !route.supportsLowLatencyControl || card.address.isBlank()) {
-                    card.noiseMode?.takeIf { it.isKnown() }?.let {
-                        setSubText(colorOsLiveAlertNoiseLabel(context, it))
-                    }
-                    return@apply
-                }
-                val lowLatency = LowLatencyPrefs.desiredOrNull(prefs, card.address, route) ?: false
-                val action = ColorOsLiveAlertActionReceiver.toggleLowLatencyIntent(
-                    context,
-                    card.address,
-                    route,
-                    enabled = !lowLatency,
-                ) ?: return@apply
-                addAction(
-                    0,
-                    context.getString(
-                        if (lowLatency) R.string.coloros_live_alert_low_latency_off
-                        else R.string.coloros_live_alert_low_latency_on,
-                    ),
-                    action,
-                )
-                setSubText(
-                    buildList {
-                        card.noiseMode?.takeIf { it.isKnown() }?.let {
-                            add(colorOsLiveAlertNoiseLabel(context, it))
-                        }
-                        add(
-                            context.getString(
-                                if (lowLatency) R.string.coloros_live_alert_low_latency_state_on
-                                else R.string.coloros_live_alert_low_latency_state_off,
-                            ),
-                        )
-                    }.joinToString(" · "),
-                )
+                liveAlertActions.forEach { addAction(0, it.label, it.pendingIntent) }
+                subText?.let(::setSubText)
             }
-            .requestColorOsLiveAlert(colorOsLiveAlertChipText(left, right, case))
+            .requestColorOsLiveAlert(chipText)
+            .attachColorOsCustomLiveAlertTemplate(
+                deviceIcon = largeIcon,
+                chipText = chipText,
+                title = card.title,
+                contentText = contentText,
+                subText = subText,
+                actions = liveAlertActions,
+            )
             .build()
     }
 
