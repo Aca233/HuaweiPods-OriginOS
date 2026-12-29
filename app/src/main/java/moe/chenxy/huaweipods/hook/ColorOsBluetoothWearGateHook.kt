@@ -27,6 +27,7 @@ import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
  */
 object ColorOsBluetoothWearGateHook : HookContext() {
     private const val TAG = "HuaweiPods-ColorOsWearGate"
+    private const val OPLUS_BT_FACTORY_CLASS = "com.oplus.bluetooth.common.OplusBTFactory"
     private const val WEAR_CHECK_CLASS =
         "com.oplus.bluetooth.feature.wearcheck.OplusBluetoothWearCheck"
     private const val ADM_EXT_CLASS =
@@ -60,6 +61,7 @@ object ColorOsBluetoothWearGateHook : HookContext() {
     override fun onHook() {
         if (!isColorOs) return
         hookServiceConstructors()
+        hookOplusBtFactory()
         tryInstallOplusHooks(appClassLoader, logMissing = false)
     }
 
@@ -78,6 +80,48 @@ object ColorOsBluetoothWearGateHook : HookContext() {
         }
         if (!admExtHooked.get()) {
             hookOplusActiveDeviceManagerExt(classLoader, logMissing)
+        }
+    }
+
+    private fun hookOplusBtFactory() {
+        runCatching {
+            val factoryClass = findClass(OPLUS_BT_FACTORY_CLASS)
+            val newInstance = runCatching {
+                factoryClass.getDeclaredMethod("newInstance", String::class.java, String::class.java)
+            }.getOrNull()
+            if (newInstance != null) {
+                newInstance.isAccessible = true
+                hookAfter(newInstance) {
+                    if (isClosedForTest()) return@hookAfter
+                    val loader = result?.javaClass?.classLoader
+                        ?: factoryClass.classLoader
+                        ?: appClassLoader
+                    tryInstallOplusHooks(loader, logMissing = true)
+                }
+            }
+            val getInstance = runCatching {
+                factoryClass.getDeclaredMethod("getInstance")
+            }.getOrNull()
+            if (getInstance != null) {
+                getInstance.isAccessible = true
+                hookAfter(getInstance) {
+                    if (isClosedForTest() || (wearCheckHooked.get() && admExtHooked.get())) {
+                        return@hookAfter
+                    }
+                    val loader = result?.javaClass?.classLoader
+                        ?: factoryClass.classLoader
+                        ?: appClassLoader
+                    tryInstallOplusHooks(loader, logMissing = false)
+                }
+            }
+            if (newInstance != null || getInstance != null) {
+                Log.i(
+                    TAG,
+                    "Hooked OplusBTFactory newInstance=${newInstance != null} getInstance=${getInstance != null}",
+                )
+            }
+        }.onFailure { error ->
+            Log.d(TAG, "OplusBTFactory hook unavailable: ${error.javaClass.simpleName}")
         }
     }
 
