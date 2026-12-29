@@ -139,6 +139,14 @@ fun HvsAssetPackDialog(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (urlInput.trim() != HvsAssetPackPolicy.DEFAULT_DOWNLOAD_URL) {
+                TextButton(
+                    text = stringResource(R.string.l2hc_hvs_reset_default_url),
+                    enabled = !busy,
+                    onClick = { onUrlInputChange(HvsAssetPackPolicy.DEFAULT_DOWNLOAD_URL) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             if (busy || !statusMessage.isNullOrBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -167,16 +175,16 @@ fun HvsAssetPackDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 TextButton(
-                    text = stringResource(R.string.l2hc_hvs_import_zip),
+                    text = stringResource(R.string.l2hc_hvs_download_install),
                     enabled = !busy,
-                    onClick = onImportZip,
+                    onClick = onDownloadFromUrl,
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(
-                    text = stringResource(R.string.l2hc_hvs_download_install),
-                    enabled = !busy && urlInput.isNotBlank(),
-                    onClick = onDownloadFromUrl,
+                    text = stringResource(R.string.l2hc_hvs_import_zip),
+                    enabled = !busy,
+                    onClick = onImportZip,
                     modifier = Modifier.weight(1f),
                 )
             }

@@ -281,7 +281,7 @@
     <string name="l2hc_sample_rate_48k">48 kHz</string>
     <string name="l2hc_sample_rate_96k">96 kHz</string>
     <string name="l2hc_hvs_pack_title">HD Spatial Audio Pack (HVS 1.5)</string>
-    <string name="l2hc_hvs_pack_desc">Import or download an external HVS 1.5 resource pack (.zip containing libaudio_hvs_1_5.so and hvs/ assets). No proprietary files are bundled in the APK. FreeClip / FreeClip 2 uses L2HC 48 kHz when spatial audio is enabled.</string>
+    <string name="l2hc_hvs_pack_desc">Pre-filled with the default upstream download URL (CodecInjector-1.0.7-L2HC-1.apk) for one-tap download. You can also switch to a custom HTTPS mirror or import a local .zip / .apk containing libaudio_hvs_1_5.so and hvs/ assets. No proprietary files are bundled in this APK.</string>
     <string name="l2hc_hvs_status_checking">Checking…</string>
     <string name="l2hc_hvs_status_no_root">Root unavailable</string>
     <string name="l2hc_hvs_status_ready">Ready (external)</string>
@@ -294,8 +294,9 @@
     <string name="l2hc_hvs_runtime_line">Bluetooth runtime: %1$s</string>
     <string name="l2hc_hvs_runtime_active">Active</string>
     <string name="l2hc_hvs_runtime_standby">Ready (standby)</string>
-    <string name="l2hc_hvs_url_label">Optional HTTPS resource pack URL</string>
-    <string name="l2hc_hvs_import_zip">Import ZIP</string>
+    <string name="l2hc_hvs_url_label">Resource pack HTTPS URL (default pre-filled)</string>
+    <string name="l2hc_hvs_reset_default_url">Reset to default URL</string>
+    <string name="l2hc_hvs_import_zip">Import ZIP / APK</string>
     <string name="l2hc_hvs_download_install">Download</string>
     <string name="l2hc_hvs_remove">Remove</string>
     <string name="l2hc_hvs_refresh">Refresh</string>

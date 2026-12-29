@@ -88,10 +88,32 @@ class HvsAssetPackPolicyTest {
 
     @Test
     fun validatesHttpsUrlsOnly() {
+        assertEquals(
+            HvsAssetPackPolicy.DEFAULT_DOWNLOAD_URL,
+            HvsAssetPackPolicy.validateDownloadUrl(HvsAssetPackPolicy.DEFAULT_DOWNLOAD_URL),
+        )
+        assertEquals(HvsAssetPackPolicy.DEFAULT_DOWNLOAD_URL, HvsAssetPackPolicy.resolveDownloadUrl(null))
+        assertEquals(HvsAssetPackPolicy.DEFAULT_DOWNLOAD_URL, HvsAssetPackPolicy.resolveDownloadUrl(""))
+        assertEquals(HvsAssetPackPolicy.DEFAULT_DOWNLOAD_URL, HvsAssetPackPolicy.resolveDownloadUrl("   "))
+        assertEquals(
+            "https://mirror.example/pack.apk",
+            HvsAssetPackPolicy.resolveDownloadUrl("  https://mirror.example/pack.apk  "),
+        )
         assertNotNull(HvsAssetPackPolicy.validateDownloadUrl("https://example.com/hvs-pack.zip"))
         assertNull(HvsAssetPackPolicy.validateDownloadUrl("http://example.com/hvs-pack.zip"))
         assertNull(HvsAssetPackPolicy.validateDownloadUrl("file:///sdcard/hvs.zip"))
         assertNull(HvsAssetPackPolicy.validateDownloadUrl("https://example.com/bad url.zip"))
+    }
+
+    @Test
+    fun matchesExactUpstreamApkEntries() {
+        assertEquals("libaudio_hvs_1_5.so", HvsAssetPackPolicy.matchZipEntryTarget("lib/arm64-v8a/libaudio_hvs_1_5.so"))
+        assertEquals("libl2hcV2.so", HvsAssetPackPolicy.matchZipEntryTarget("lib/arm64-v8a/libl2hcV2.so"))
+        assertEquals("hvs/hrtfConfig.bin", HvsAssetPackPolicy.matchZipEntryTarget("assets/hvs/hrtfConfig.bin"))
+        assertEquals("hvs/reverbConfig.bin", HvsAssetPackPolicy.matchZipEntryTarget("assets/hvs/reverbConfig.bin"))
+        assertEquals("hvs/hvs_config.xml", HvsAssetPackPolicy.matchZipEntryTarget("assets/hvs/hvs_config.xml"))
+        assertEquals("hvs/room_00.bin", HvsAssetPackPolicy.matchZipEntryTarget("assets/hvs/room_00.bin"))
+        assertEquals("hvs/room_24.bin", HvsAssetPackPolicy.matchZipEntryTarget("assets/hvs/room_24.bin"))
     }
 
     @Test

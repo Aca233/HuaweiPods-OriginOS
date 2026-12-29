@@ -12,6 +12,8 @@ object HvsAssetPackPolicy {
     const val EXTERNAL_HVS_DIR_NAME = "hvs"
     const val ROOM_COUNT = 25
     const val ROOM_FILE_SIZE_BYTES = 0x3a58L // 14,936 bytes
+    const val DEFAULT_DOWNLOAD_URL =
+        "https://github.com/LostMyMind/CodecInjectorL2HC/releases/download/1.0.7-L2HC-1/CodecInjector-1.0.7-L2HC-1.apk"
     const val MAX_ZIP_DOWNLOAD_BYTES = 64L * 1024 * 1024
     const val MAX_EXTRACTED_TOTAL_BYTES = 96L * 1024 * 1024
 
@@ -143,6 +145,9 @@ object HvsAssetPackPolicy {
         }
         return ValidationResult.Valid(hasOptionalVendor)
     }
+
+    fun resolveDownloadUrl(savedOrInput: String?): String =
+        savedOrInput?.trim().orEmpty().ifBlank { DEFAULT_DOWNLOAD_URL }
 
     fun validateDownloadUrl(raw: String): String? {
         val trimmed = raw.trim()

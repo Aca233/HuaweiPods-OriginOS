@@ -1727,15 +1727,24 @@ internal fun MainUI(
         progress = hvsProgress,
         statusMessage = hvsStatusMessage,
         onImportZip = {
-            hvsZipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+            hvsZipPicker.launch(
+                arrayOf(
+                    "application/zip",
+                    "application/vnd.android.package-archive",
+                    "application/octet-stream",
+                    "*/*",
+                ),
+            )
         },
         onDownloadFromUrl = {
+            val targetUrl = HvsAssetPackPolicy.resolveDownloadUrl(hvsUrlInput)
+            if (hvsUrlInput != targetUrl) hvsUrlInput = targetUrl
             coroutineScope.launch {
                 hvsBusy = true
                 hvsProgress = null
                 val result = HvsAssetPackManager.downloadAndInstallFromUrl(
                     context = context,
-                    rawUrl = hvsUrlInput,
+                    rawUrl = targetUrl,
                 ) { p, msg ->
                     hvsProgress = p
                     hvsStatusMessage = msg

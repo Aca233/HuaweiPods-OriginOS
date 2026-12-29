@@ -282,7 +282,7 @@
     <string name="l2hc_sample_rate_48k">48 kHz</string>
     <string name="l2hc_sample_rate_96k">96 kHz</string>
     <string name="l2hc_hvs_pack_title">高清空间音频资源包（HVS 1.5）</string>
-    <string name="l2hc_hvs_pack_desc">导入或下载外置 HVS 1.5 资源包（包含 libaudio_hvs_1_5.so 与 hvs/ 28 个配置文件的 .zip）。主包不内置闭源资产，开启空间音频时仅对 FreeClip / FreeClip 2 临时使用 L2HC 48 kHz。</string>
+    <string name="l2hc_hvs_pack_desc">已默认预填上游资源包地址（CodecInjector-1.0.7-L2HC-1.apk），可直接点击下载安装；也可替换为自建 HTTPS 镜像或导入本地 .zip / .apk（需包含 libaudio_hvs_1_5.so 与 hvs/ 28 个配置文件）。主包不内置闭源资产，开启空间音频时仅对 FreeClip / FreeClip 2 临时使用 L2HC 48 kHz。</string>
     <string name="l2hc_hvs_status_checking">正在检测…</string>
     <string name="l2hc_hvs_status_no_root">无法获取 Root 权限</string>
     <string name="l2hc_hvs_status_ready">已就绪（外置）</string>
@@ -295,8 +295,9 @@
     <string name="l2hc_hvs_runtime_line">蓝牙进程状态：%1$s</string>
     <string name="l2hc_hvs_runtime_active">渲染运行中</string>
     <string name="l2hc_hvs_runtime_standby">已就绪（待机）</string>
-    <string name="l2hc_hvs_url_label">可选 HTTPS 资源包下载链接</string>
-    <string name="l2hc_hvs_import_zip">导入本地 ZIP</string>
+    <string name="l2hc_hvs_url_label">资源包下载链接（已默认预填，可改镜像）</string>
+    <string name="l2hc_hvs_reset_default_url">恢复默认链接</string>
+    <string name="l2hc_hvs_import_zip">导入 ZIP / APK</string>
     <string name="l2hc_hvs_download_install">下载并安装</string>
     <string name="l2hc_hvs_remove">清除</string>
     <string name="l2hc_hvs_refresh">刷新</string>

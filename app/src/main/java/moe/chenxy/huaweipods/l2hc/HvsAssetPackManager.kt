@@ -43,9 +43,10 @@ object HvsAssetPackManager {
     private const val BUFFER_SIZE = 16 * 1024
 
     fun loadSavedUrl(context: Context): String =
-        context.getSharedPreferences("huaweipods_settings", Context.MODE_PRIVATE)
-            .getString(PREF_KEY_URL, "")
-            .orEmpty()
+        HvsAssetPackPolicy.resolveDownloadUrl(
+            context.getSharedPreferences("huaweipods_settings", Context.MODE_PRIVATE)
+                .getString(PREF_KEY_URL, ""),
+        )
 
     fun saveUrl(context: Context, url: String) {
         context.getSharedPreferences("huaweipods_settings", Context.MODE_PRIVATE)
@@ -91,7 +92,8 @@ object HvsAssetPackManager {
         rawUrl: String,
         onProgress: (Float?, String) -> Unit,
     ): HvsOperationResult = withContext(Dispatchers.IO) {
-        val validUrl = HvsAssetPackPolicy.validateDownloadUrl(rawUrl)
+        val effectiveUrl = HvsAssetPackPolicy.resolveDownloadUrl(rawUrl)
+        val validUrl = HvsAssetPackPolicy.validateDownloadUrl(effectiveUrl)
             ?: return@withContext HvsOperationResult.Failure("仅支持有效的 HTTPS 下载链接")
         saveUrl(context, validUrl)
 
@@ -269,6 +271,8 @@ object HvsAssetPackManager {
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 requestMethod = "GET"
+                setRequestProperty("User-Agent", "HuaweiPods-ColorOS")
+                setRequestProperty("Accept", "application/octet-stream, */*")
             }
             try {
                 val code = conn.responseCode
