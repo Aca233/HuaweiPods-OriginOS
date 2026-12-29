@@ -42,8 +42,10 @@ enum FaultCode {
 };
 constexpr int kSourceNone = 0;
 constexpr int kSourceExternal = 1;
+constexpr int kSourceBuiltin = 2;
 constexpr char kExternalLibPath[] = "/data/misc/bluetooth/libaudio_hvs_1_5.so";
 constexpr char kExternalAssetDir[] = "/data/misc/bluetooth/hvs";
+constexpr char kBuiltinAssetDir[] = "/data/misc/bluetooth/hvs_builtin";
 
 struct HvsSize {
     uint32_t state_size;
@@ -206,29 +208,62 @@ bool validate_group_assets_locked(const char* dir) {
 }
 
 void close_locked();
-bool load_library_path_locked(const char* path);
+bool load_library_path_locked(const char* path, bool external);
 
-bool probe_external_locked() {
-    long lib_size = 0;
-    if (access(kExternalLibPath, R_OK) != 0 || !file_size(kExternalLibPath, &lib_size) ||
-        lib_size <= 0) {
-        if (!g_enabled.load(std::memory_order_acquire) && g_lib) close_locked();
+bool sibling_path(const char* lib_name, char* out, size_t capacity) {
+    Dl_info info_entry{};
+    if (!dladdr(reinterpret_cast<void*>(&set_enabled), &info_entry) || !info_entry.dli_fname) {
+        return false;
+    }
+    const char* slash = strrchr(info_entry.dli_fname, '/');
+    if (!slash) return false;
+    const size_t dir = static_cast<size_t>(slash - info_entry.dli_fname) + 1;
+    const size_t name_len = strlen(lib_name) + 1;
+    if (dir + name_len > capacity) return false;
+    memcpy(out, info_entry.dli_fname, dir);
+    memcpy(out + dir, lib_name, name_len);
+    return true;
+}
+
+bool probe_group_locked(int group) {
+    const bool external = (group == kSourceExternal);
+    char lib_path[512] = {0};
+    const char* asset_dir = external ? kExternalAssetDir : kBuiltinAssetDir;
+    if (external) {
+        snprintf(lib_path, sizeof(lib_path), "%s", kExternalLibPath);
+    } else if (!sibling_path("libaudio_hvs_1_5.so", lib_path, sizeof(lib_path))) {
         set_fault_locked(kFaultLibUnavailable);
-        g_source.store(kSourceNone, std::memory_order_release);
         return false;
     }
-    if (!validate_group_assets_locked(kExternalAssetDir)) {
-        if (!g_enabled.load(std::memory_order_acquire) && g_lib) close_locked();
-        g_source.store(kSourceNone, std::memory_order_release);
+    long lib_size = 0;
+    if (access(lib_path, R_OK) != 0 || !file_size(lib_path, &lib_size) || lib_size <= 0) {
+        set_fault_locked(kFaultLibUnavailable);
         return false;
     }
-    if (!g_lib && !load_library_path_locked(kExternalLibPath)) {
-        g_source.store(kSourceNone, std::memory_order_release);
+    if (!validate_group_assets_locked(asset_dir)) {
         return false;
     }
-    g_source.store(kSourceExternal, std::memory_order_release);
+    // Never mix an already-loaded library from a different source group.
+    if (g_lib && g_source.load(std::memory_order_acquire) != group) {
+        if (g_enabled.load(std::memory_order_acquire)) return true;
+        close_locked();
+    }
+    if (!g_lib && !load_library_path_locked(lib_path, external)) {
+        return false;
+    }
+    g_source.store(group, std::memory_order_release);
     clear_fault_locked();
     return true;
+}
+
+// External-first (/data/misc/bluetooth/), falling back to APK-bundled sibling .so +
+// /data/misc/bluetooth/hvs_builtin. Never mixes external and builtin sets (fail-closed).
+bool probe_external_locked() {
+    if (probe_group_locked(kSourceExternal)) return true;
+    if (probe_group_locked(kSourceBuiltin)) return true;
+    if (!g_enabled.load(std::memory_order_acquire) && g_lib) close_locked();
+    g_source.store(kSourceNone, std::memory_order_release);
+    return false;
 }
 
 void free_assets_locked() {
@@ -268,12 +303,16 @@ void close_locked() {
     reset_stream_locked();
 }
 
-bool load_library_path_locked(const char* path) {
+bool load_library_path_locked(const char* path, bool external) {
     char err_buf[384] = {0};
-    void* handle = dlopen_external_via_memfd(
-        path, "libaudio_hvs_1_5.so", RTLD_NOW | RTLD_LOCAL, err_buf, sizeof(err_buf));
+    void* handle = external
+        ? dlopen_external_via_memfd(
+            path, "libaudio_hvs_1_5.so", RTLD_NOW | RTLD_LOCAL, err_buf, sizeof(err_buf))
+        : dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
-        HVS_LOGW("stage=hvs event=dlopen_failed path=%s err=%s", path, err_buf[0] ? err_buf : "?");
+        const char* err = (external && err_buf[0]) ? err_buf : dlerror();
+        HVS_LOGW("stage=hvs event=dlopen_failed path=%s external=%d err=%s",
+                 path, external ? 1 : 0, err ? err : "?");
         set_fault_locked(kFaultLibUnavailable);
         return false;
     }
@@ -412,42 +451,61 @@ bool setup_state_locked() {
     return true;
 }
 
-// B1 外置资产：仅从 /data/misc/bluetooth/libaudio_hvs_1_5.so + /data/misc/bluetooth/hvs 加载。
+// External-first (/data/misc/bluetooth/libaudio_hvs_1_5.so + hvs), falling back cleanly to
+// APK-bundled sibling libaudio_hvs_1_5.so + /data/misc/bluetooth/hvs_builtin. Never mixes groups.
 bool ensure_init_locked() {
     if (g_ready) return true;
     if (g_state || g_scratch || g_hrtf || g_reverb) close_locked();
 
-    HVS_LOGI("stage=hvs event=try_group group=external lib=%s assets=%s",
-             kExternalLibPath, kExternalAssetDir);
-    if (!validate_group_assets_locked(kExternalAssetDir)) {
-        HVS_LOGW("stage=hvs event=group_invalid group=external reason=%s",
-                 fault_name_internal(g_fault.load()));
-        close_locked();
-        return false;
+    const int groups[] = {kSourceExternal, kSourceBuiltin};
+    for (int group : groups) {
+        const bool external = (group == kSourceExternal);
+        const char* const group_name = external ? "external" : "builtin";
+        char lib[512] = {0};
+        const char* const dir = external ? kExternalAssetDir : kBuiltinAssetDir;
+        if (external) {
+            snprintf(lib, sizeof(lib), "%s", kExternalLibPath);
+        } else if (!sibling_path("libaudio_hvs_1_5.so", lib, sizeof(lib))) {
+            HVS_LOGW("stage=hvs event=sibling_missing group=builtin");
+            set_fault_locked(kFaultLibUnavailable);
+            continue;
+        }
+        HVS_LOGI("stage=hvs event=try_group group=%s lib=%s assets=%s", group_name, lib, dir);
+        if (!validate_group_assets_locked(dir)) {
+            HVS_LOGW("stage=hvs event=group_invalid group=%s reason=%s",
+                     group_name, fault_name_internal(g_fault.load()));
+            close_locked();
+            continue;
+        }
+        if (g_lib && g_source.load(std::memory_order_acquire) != group) {
+            close_locked();
+        }
+        if (!g_lib && !load_library_path_locked(lib, external)) {
+            HVS_LOGW("stage=hvs event=group_lib_failed group=%s", group_name);
+            close_locked();
+            continue;
+        }
+        if (!load_assets_dir_locked(dir)) {
+            HVS_LOGW("stage=hvs event=group_assets_failed group=%s", group_name);
+            close_locked();
+            continue;
+        }
+        if (!setup_state_locked()) {
+            HVS_LOGW("stage=hvs event=group_init_failed group=%s", group_name);
+            close_locked();
+            continue;
+        }
+        g_ready = true;
+        g_loaded_room = -1;
+        g_source.store(group, std::memory_order_release);
+        snprintf(g_asset_dir, sizeof(g_asset_dir), "%s", dir);
+        clear_fault_locked();
+        HVS_LOGI("stage=hvs event=init_ok source=%s hrtf=%zu reverb=%zu state=%zu",
+                 group_name, g_hrtf_len, g_reverb_len, g_state_size);
+        return true;
     }
-    if (!g_lib && !load_library_path_locked(kExternalLibPath)) {
-        HVS_LOGW("stage=hvs event=group_lib_failed group=external");
-        close_locked();
-        return false;
-    }
-    if (!load_assets_dir_locked(kExternalAssetDir)) {
-        HVS_LOGW("stage=hvs event=group_assets_failed group=external");
-        close_locked();
-        return false;
-    }
-    if (!setup_state_locked()) {
-        HVS_LOGW("stage=hvs event=group_init_failed group=external");
-        close_locked();
-        return false;
-    }
-    g_ready = true;
-    g_loaded_room = -1;
-    g_source.store(kSourceExternal, std::memory_order_release);
-    snprintf(g_asset_dir, sizeof(g_asset_dir), "%s", kExternalAssetDir);
-    clear_fault_locked();
-    HVS_LOGI("stage=hvs event=init_ok source=external hrtf=%zu reverb=%zu state=%zu",
-             g_hrtf_len, g_reverb_len, g_state_size);
-    return true;
+    close_locked();
+    return false;
 }
 
 bool ensure_room_locked() {

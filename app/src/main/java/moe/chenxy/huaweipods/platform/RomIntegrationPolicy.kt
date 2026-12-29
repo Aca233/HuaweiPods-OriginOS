@@ -1,5 +1,8 @@
 package moe.chenxy.huaweipods.platform
 
+import android.os.Build
+import java.util.Locale
+
 enum class RomFamily {
     COLOR_OS,
     ORIGIN_OS,
@@ -75,10 +78,49 @@ object RomIntegrationPolicy {
         family == RomFamily.COLOR_OS || family == RomFamily.ORIGIN_OS
 
     /**
-     * Phase 2A 默认在 OriginOS 上关闭内置 ColorOS L2HC Hook，直到 Phase 2B 合并 MTK Android 17
-     * 原生编解码引擎，避免未适配 ABI 导致蓝牙进程异常或与独立 CodecInjector 冲突。
+     * Phase 2B 合并了 MediaTek Android 17 (vivo OriginOS 7) 原生 L2HC 2.0 + HVS 1.5 引擎，
+     * OriginOS 与 ColorOS 默认均启用内置 L2HC（用户仍可在模块设置页按需关闭）。
      */
-    fun defaultL2hcEnabled(family: RomFamily): Boolean = family != RomFamily.ORIGIN_OS
+    fun defaultL2hcEnabled(family: RomFamily): Boolean = true
+
+    fun isVivoMtkPlatform(
+        manufacturer: String?,
+        brand: String?,
+        hardware: String?,
+        socManufacturer: String?,
+        boardPlatform: String? = null,
+        mtkPlatform: String? = null,
+    ): Boolean {
+        if (detect(manufacturer, brand) != RomFamily.ORIGIN_OS) return false
+        if (startsWithMt(hardware) || startsWithMt(boardPlatform) || startsWithMt(mtkPlatform)) {
+            return true
+        }
+        return socManufacturer?.trim()?.lowercase(Locale.ROOT)?.contains("mediatek") == true
+    }
+
+    fun isCurrentOriginOsMtk(): Boolean = isVivoMtkPlatform(
+        manufacturer = safeBuildField { Build.MANUFACTURER },
+        brand = safeBuildField { Build.BRAND },
+        hardware = safeBuildField { Build.HARDWARE },
+        socManufacturer = safeBuildField { Build.SOC_MANUFACTURER },
+        boardPlatform = safeSystemProperty("ro.board.platform"),
+        mtkPlatform = safeSystemProperty("ro.mediatek.platform"),
+    )
+
+    fun l2hcCodecIndex(isOriginOsMtk: Boolean): Int = if (isOriginOsMtk) 5 else 17
+
+    private fun startsWithMt(value: String?): Boolean {
+        val s = value?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return s.startsWith("mt") && s.length >= 4 && s[2].isDigit()
+    }
+
+    private inline fun safeBuildField(read: () -> String?): String? =
+        runCatching(read).getOrNull()
+
+    private fun safeSystemProperty(key: String): String? = runCatching {
+        val cls = Class.forName("android.os.SystemProperties")
+        cls.getMethod("get", String::class.java, String::class.java).invoke(null, key, "") as? String
+    }.getOrNull()
 
     fun notificationHostPackage(): String = BLUETOOTH_PACKAGE
 }

@@ -14,7 +14,9 @@ internal fun currentA2dpCodec(context: Context, device: BluetoothDevice): String
     val a2dp = Class.forName("com.android.bluetooth.a2dp.A2dpService", false, loader)
     val service = runCatching { a2dp.getMethod("getA2dpService").invoke(null) }.getOrNull() ?: run {
         val adapter = Class.forName("com.android.bluetooth.btservice.AdapterService", false, loader)
-        val instance = adapter.getMethod("deprecatedGetAdapterService").invoke(null)
+        val instance = listOf("getAdapterService", "deprecatedGetAdapterService").firstNotNullOfOrNull { name ->
+            runCatching { adapter.getMethod(name).invoke(null) }.getOrNull()
+        } ?: return null
         val result = adapter.getMethod("getA2dpService").invoke(instance)
         if (result is Optional<*>) result.orElse(null) else result
     } ?: return null
@@ -28,7 +30,7 @@ internal fun currentA2dpCodec(context: Context, device: BluetoothDevice): String
         BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC -> "AAC"
         BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC -> "LDAC"
         BluetoothCodecConfig.SOURCE_CODEC_TYPE_SBC -> "SBC"
-        L2hcConstants.CODEC_INDEX -> L2hcConstants.CODEC_NAME
+        L2hcConstants.activeCodecIndex() -> L2hcConstants.CODEC_NAME
         else -> return null
     }
     val rate = when (config.sampleRate) {

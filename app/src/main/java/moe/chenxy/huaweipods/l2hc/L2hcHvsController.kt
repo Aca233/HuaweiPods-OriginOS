@@ -84,6 +84,27 @@ object L2hcHvsController {
         }.getOrNull()
         restoreState()
         broadcastStatus(app)
+        HvsBuiltinAssetInstaller.installAsync(app) { installed ->
+            if (installed) {
+                handler.post {
+                    val activeApp = hostContext ?: app
+                    val ready = L2hcNative.hvsProbeExternal()
+                    assetsReady = ready
+                    if (ready && !hvsEnabled && prefs?.getBoolean(PREF_ENABLED, false) == true) {
+                        restoreState()
+                    }
+                    broadcastStatus(activeApp)
+                }
+            }
+        }
+    }
+
+    internal fun isTargetForHidGuard(device: BluetoothDevice?): Boolean {
+        if (device == null) return false
+        val addr = device.address ?: return false
+        if (isTargetAddress(addr)) return true
+        val name = runCatching { device.name }.getOrNull()
+        return hvsEnabled && HvsActivationPolicy.isVerifiedHvsRoute(targetRoute, name)
     }
 
     fun close() {
@@ -121,10 +142,9 @@ object L2hcHvsController {
                 persistState()
             }
         } else {
-            if (hvsEnabled) {
-                hvsEnabled = false
-                persistState()
-            }
+            // Keep persisted PREF_ENABLED intact if builtin assets are still extracting async;
+            // only keep runtime hvsEnabled=false until probe succeeds.
+            hvsEnabled = false
             L2hcNative.setHvsEnabled(false)
         }
         L2hcNative.setHvsTargetAddr(HvsMbbPackets.macToBytes(targetAddr))

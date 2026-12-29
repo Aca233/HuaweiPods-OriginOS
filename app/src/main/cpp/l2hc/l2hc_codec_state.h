@@ -3,11 +3,18 @@
 
 #include <stdint.h>
 
+#include "a2dp_types.h"
+
 namespace l2hc {
 
-// ColorOS 17 PLK110 A2DP_CodecIndexStr reserves 16=AptX-Adaptive, 18=LHDCv3, 19=LHDCv5.
-// Index 17 is free (UNKNOWN CODEC INDEX).
+// ColorOS 17 PLK110 reserves 16=AptX-Adaptive, 18=LHDCv3, 19=LHDCv5 -> index 17 is free.
+// MediaTek Android 17 (vivo X300 OriginOS 7) places idx > 8 in ordered_sink_codecs_ -> index 5 (LC3).
 constexpr int32_t kIndex = 17;
+constexpr int32_t kIndexMtk = 5;
+
+inline int32_t active_index() {
+    return port::stack_profile() == port::StackProfile::kMtkApi37 ? kIndexMtk : kIndex;
+}
 
 bool init_codec(void* object);
 bool set_peer_capability(void* object, const uint8_t* peer);

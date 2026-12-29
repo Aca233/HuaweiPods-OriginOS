@@ -358,7 +358,7 @@ uint32_t codec_rate(void* codec) {
     // parse() 会扫描 0xFF 标记，对带框和裸 12 字节布局都适用。
     //
     Info parsed;
-    if (!codec || !parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
+    if (!codec || !parse(port::codec_object::field(codec, port::codec_object::off_ota()), &parsed))
         return 48000;
     // 按 CIE 单热掩码精确翻译 4 档（44100/48000/88200/96000）；
     // 不支持的位（如 0x01=32k）或解析失败回落到 48k。
@@ -371,7 +371,7 @@ uint32_t codec_rate(void* codec) {
 uint16_t codec_bitrate_mask(void* codec) {
     if (!codec) return kDefaultBitrateMask;
     Info parsed;
-    if (!parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
+    if (!parse(port::codec_object::field(codec, port::codec_object::off_ota()), &parsed))
         return kDefaultBitrateMask;
     return max_bitrate(parsed.bitrate) ? parsed.bitrate : kDefaultBitrateMask;
 }

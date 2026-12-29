@@ -111,6 +111,7 @@ const port::CodecPlugin kPlugin{
     packet_timestamp,
     make_config_adapter,
     on_stack_ready,
+    &active_index,  // ColorOS 17 = 17, MediaTek Android 17 (vivo OriginOS 7) = 5
 };
 }  // namespace
 

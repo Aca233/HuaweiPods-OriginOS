@@ -172,7 +172,7 @@ uint8_t* resolve_pending_incoming(const port::StackApi& stack, void* hh_open,
         reinterpret_cast<uintptr_t>(cancel_pending), 0x200, ranges, range_count,
         cancel_refs, kMaxBssRefs);
     const int nr = collect_writable_refs(
-        reinterpret_cast<uintptr_t>(reject_incoming), 0x300, ranges, range_count,
+        reinterpret_cast<uintptr_t>(reject_incoming), 0x340, ranges, range_count,
         reject_refs, kMaxBssRefs);
     const int no = collect_writable_refs(
         reinterpret_cast<uintptr_t>(hh_open), 0x900, ranges, range_count,

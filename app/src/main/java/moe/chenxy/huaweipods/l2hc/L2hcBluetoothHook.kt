@@ -141,6 +141,7 @@ object L2hcBluetoothHook : HookContext() {
         registerCloseAction { ConfigManager.removeListener(configListener) }
 
         hookA2dpService()
+        L2hcHidGuard.install(module, appClassLoader)
         waitAndRegisterReceiver(attempts = 0)
         Log.i(TAG, "L2hcBluetoothHook installed (${L2hcNative.stats()})")
     }

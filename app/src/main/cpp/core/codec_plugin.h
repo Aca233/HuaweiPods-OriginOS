@@ -38,7 +38,13 @@ struct CodecPlugin {
     bool (*make_config)(const void* codec, const uint8_t* peer, uint8_t* result);
     // Optional callback invoked once A2dpCodecs::init finishes (outside dlopen).
     void (*on_stack_ready)();
+    // Optional dynamic codec slot resolver (e.g. ColorOS=17, MTK Android 17=5).
+    int32_t (*resolve_index)() = nullptr;
 };
+
+inline int32_t plugin_index(const CodecPlugin& codec) {
+    return codec.resolve_index ? codec.resolve_index() : codec.index;
+}
 
 constexpr size_t kMaxCodecs = 8;
 

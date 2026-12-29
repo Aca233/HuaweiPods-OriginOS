@@ -45,8 +45,48 @@ class RomIntegrationPolicyTest {
         assertTrue(RomIntegrationPolicy.supportsWearRouteControl(RomFamily.ORIGIN_OS))
         assertTrue(RomIntegrationPolicy.supportsWearRouteControl(RomFamily.COLOR_OS))
         assertEquals(false, RomIntegrationPolicy.supportsWearRouteControl(RomFamily.GENERIC_ANDROID))
-        assertEquals(false, RomIntegrationPolicy.defaultL2hcEnabled(RomFamily.ORIGIN_OS))
+        assertEquals(true, RomIntegrationPolicy.defaultL2hcEnabled(RomFamily.ORIGIN_OS))
         assertEquals(true, RomIntegrationPolicy.defaultL2hcEnabled(RomFamily.COLOR_OS))
+    }
+
+    @Test
+    fun `detects vivo MediaTek OriginOS platform and maps L2HC codec index`() {
+        assertTrue(
+            RomIntegrationPolicy.isVivoMtkPlatform(
+                manufacturer = "vivo",
+                brand = "vivo",
+                hardware = "mt6993",
+                socManufacturer = "Mediatek",
+            ),
+        )
+        assertTrue(
+            RomIntegrationPolicy.isVivoMtkPlatform(
+                manufacturer = "vivo",
+                brand = "iQOO",
+                hardware = "unknown",
+                socManufacturer = "MediaTek",
+            ),
+        )
+        assertEquals(
+            false,
+            RomIntegrationPolicy.isVivoMtkPlatform(
+                manufacturer = "OPPO",
+                brand = "OnePlus",
+                hardware = "mt6993",
+                socManufacturer = "Mediatek",
+            ),
+        )
+        assertEquals(
+            false,
+            RomIntegrationPolicy.isVivoMtkPlatform(
+                manufacturer = "vivo",
+                brand = "vivo",
+                hardware = "qcom",
+                socManufacturer = "Qualcomm",
+            ),
+        )
+        assertEquals(5, RomIntegrationPolicy.l2hcCodecIndex(isOriginOsMtk = true))
+        assertEquals(17, RomIntegrationPolicy.l2hcCodecIndex(isOriginOsMtk = false))
     }
 
     @Test

@@ -35,8 +35,13 @@ void Factory::construct_extension(void* storage, int32_t index, bool source) {
         return;
     }
     callbacks_.construct_base(storage, *codec_at(position));
-    *static_cast<const CodecTable**>(storage) = &tables_[position];
-    static_cast<uint8_t*>(storage)[codec_object::kIsSource] = 1;
+    const CodecLayout& layout = codec_layout();
+    if (layout.mtk_vtable && mtk_tables_) {
+        *static_cast<const CodecTableMtk**>(storage) = &mtk_tables_[position];
+    } else {
+        *static_cast<const CodecTable**>(storage) = &tables_[position];
+    }
+    static_cast<uint8_t*>(storage)[layout.is_source] = 1;
     constructed_[position] = tables_[position].init(storage);
 }
 

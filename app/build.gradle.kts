@@ -77,6 +77,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // libaudio_hvs_1_5.so has repaired minimal section headers; keep byte-for-byte intact.
+            keepDebugSymbols += "**/libaudio_hvs_1_5.so"
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/**.version"

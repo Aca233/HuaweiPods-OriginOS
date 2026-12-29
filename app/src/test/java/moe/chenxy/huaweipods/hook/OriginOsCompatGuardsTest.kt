@@ -13,18 +13,18 @@ import org.junit.Test
 
 class OriginOsCompatGuardsTest {
     @Test
-    fun `ConfigManager defaults l2hcEnabled off on OriginOS and on for ColorOS`() {
+    fun `ConfigManager defaults l2hcEnabled on for both OriginOS and ColorOS and respects explicit disable`() {
         val emptyPrefs = InMemorySharedPreferences()
         val originConfig = ConfigManager.readConfigForRom(emptyPrefs, "test", RomFamily.ORIGIN_OS)
         val colorConfig = ConfigManager.readConfigForRom(emptyPrefs, "test", RomFamily.COLOR_OS)
-        assertFalse(originConfig.l2hcEnabled)
+        assertTrue(originConfig.l2hcEnabled)
         assertTrue(colorConfig.l2hcEnabled)
 
-        val explicitEnablePrefs = InMemorySharedPreferences(
-            mapOf(ConfigManager.PREF_KEY_L2HC_ENABLED to true),
+        val explicitDisablePrefs = InMemorySharedPreferences(
+            mapOf(ConfigManager.PREF_KEY_L2HC_ENABLED to false),
         )
-        assertTrue(
-            ConfigManager.readConfigForRom(explicitEnablePrefs, "test", RomFamily.ORIGIN_OS).l2hcEnabled,
+        assertFalse(
+            ConfigManager.readConfigForRom(explicitDisablePrefs, "test", RomFamily.ORIGIN_OS).l2hcEnabled,
         )
     }
 

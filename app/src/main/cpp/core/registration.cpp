@@ -4,24 +4,43 @@ namespace port {
 namespace {
 RegistrationCallbacks callbacks{};
 CodecTable tables[kMaxCodecs];
+CodecTableMtk mtk_tables[kMaxCodecs];
 thread_local Factory* current_factory;
 
 void destroy(void* object) { callbacks.destroy_base(object); }
 void delete_object(void* object) {
     destroy(object);
-    callbacks.free_object(object, kCodecObjectSize);
+    callbacks.free_object(object, codec_layout().object_size);
 }
+void mtk_noop_u8(void*, uint8_t) {}
+void mtk_noop_bool(void*, bool) {}
+void mtk_noop_bool_ptr(void*, const bool*) {}
 }  // namespace
 
 void bind_registration(const RegistrationCallbacks& system_callbacks) {
     callbacks = system_callbacks;
     for (size_t i = 0; i < codec_count(); ++i) {
         tables[i] = codec_at(i)->make_table(destroy, delete_object);
+        mtk_tables[i] = {
+            tables[i].destroy,
+            tables[i].delete_object,
+            tables[i].bitrate,
+            tables[i].rtp_marker,
+            tables[i].uses_offload_extension,
+            mtk_noop_u8,
+            mtk_noop_u8,
+            mtk_noop_bool,
+            mtk_noop_bool_ptr,
+            tables[i].select,
+            tables[i].peer_capability,
+            tables[i].init,
+            tables[i].debug,
+        };
     }
 }
 
 bool initialize_registration(void* codecs) {
-    Factory factory(callbacks.factory, tables);
+    Factory factory(callbacks.factory, tables, mtk_tables);
     Factory* previous = current_factory;
     current_factory = &factory;
     bool result = factory.initialize(codecs);

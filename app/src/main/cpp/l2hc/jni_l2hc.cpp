@@ -1,4 +1,5 @@
 // 作者：LostMyMind (Adapted for HuaweiPods)
+#include <dlfcn.h>
 #include <jni.h>
 #include <stdio.h>
 
@@ -101,10 +102,11 @@ Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeIsInstalled(JNIEnv*, jclass) {
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jstring JNICALL
 Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeGetStats(JNIEnv* env, jclass) {
-    char buf[224];
+    char buf[256];
     snprintf(buf, sizeof(buf),
-             "installed=%d syms=%d bound=%d echo=%d bitrate=%u vendor_src=%d hvs=%d/%d(%s) hid_root=%d",
+             "installed=%d mtk=%d syms=%d bound=%d echo=%d bitrate=%u vendor_src=%d hvs=%d/%d(%s) hvs_src=%d hid_root=%d",
              port::is_stack_installed() ? 1 : 0,
+             port::is_mtk_stack() ? 1 : 0,
              port::resolved_symbol_count(),
              port::is_encoder_bound() ? 1 : 0,
              l2hc::echo::is_enabled() ? 1 : 0,
@@ -113,8 +115,33 @@ Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeGetStats(JNIEnv* env, jclass) {
              l2hc::hvs::enabled() ? 1 : 0,
              l2hc::hvs::fault(),
              l2hc::hvs::fault_name(),
+             l2hc::hvs::source(),
              l2hc::hvs_hid::is_root_installed() ? 1 : 0);
     return env->NewStringUTF(buf);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jboolean JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeIsMtkStack(JNIEnv*, jclass) {
+    return port::is_mtk_stack() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHvsRestorecon(
+        JNIEnv* env, jclass, jstring jpath) {
+    if (!env || !jpath) return -1;
+    const char* path = env->GetStringUTFChars(jpath, nullptr);
+    if (!path) return -1;
+    int rc = -1;
+    void* selinux = dlopen("libselinux.so", RTLD_NOW | RTLD_LOCAL);
+    if (selinux) {
+        using RestoreconFn = int (*)(const char*, unsigned int);
+        auto fn = reinterpret_cast<RestoreconFn>(dlsym(selinux, "selinux_android_restorecon"));
+        if (!fn) fn = reinterpret_cast<RestoreconFn>(dlsym(selinux, "restorecon"));
+        if (fn) rc = fn(path, 1u);
+        dlclose(selinux);
+    }
+    env->ReleaseStringUTFChars(jpath, path);
+    return static_cast<jint>(rc);
 }
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL

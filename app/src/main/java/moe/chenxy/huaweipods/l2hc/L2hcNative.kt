@@ -171,6 +171,16 @@ internal object L2hcNative {
         return runCatching { nativeIsInstalled() }.getOrDefault(false)
     }
 
+    fun isMtkStack(): Boolean {
+        if (!loaded) return false
+        return runCatching { nativeIsMtkStack() }.getOrDefault(false)
+    }
+
+    fun hvsRestorecon(path: String): Int {
+        if (!loaded) return -1
+        return runCatching { nativeHvsRestorecon(path) }.getOrDefault(-1)
+    }
+
     fun stats(): String {
         if (!loaded) return "not_loaded"
         return runCatching { nativeGetStats().orEmpty() }.getOrDefault("error")
@@ -206,5 +216,7 @@ internal object L2hcNative {
     @JvmStatic private external fun nativeTakeHidImuAbnormal(): Boolean
     @JvmStatic private external fun nativeSendHiechoAudioScene(mac: ByteArray, scene: Int): Boolean
     @JvmStatic private external fun nativeIsInstalled(): Boolean
+    @JvmStatic private external fun nativeIsMtkStack(): Boolean
+    @JvmStatic private external fun nativeHvsRestorecon(path: String): Int
     @JvmStatic private external fun nativeGetStats(): String?
 }

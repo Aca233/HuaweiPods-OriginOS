@@ -113,10 +113,9 @@ internal object SmartAudioImageIdentityHook : HookContext() {
         } ?: return false
         return runCatching {
             val pluginClass = findClass("com.huawei.audiodevicekit.kitutils.plugin.Plugin")
-            val currentDeviceBusClass = findClass("q7.a")
-            if (!SmartAudioFreeClip2BridgeHook.isCompatibleCurrentDeviceBusClass(currentDeviceBusClass)) {
-                return@runCatching false
-            }
+            val currentDeviceBusClass =
+                SmartAudioFreeClip2BridgeHook.resolveCurrentDeviceBusInterface(appClassLoader)
+                    ?: return@runCatching false
             val getPlugin = pluginClass.declaredMethods.firstOrNull { method ->
                 method.name == "get" &&
                     method.parameterTypes.contentEquals(arrayOf(Class::class.java))

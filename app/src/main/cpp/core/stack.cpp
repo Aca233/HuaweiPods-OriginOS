@@ -26,9 +26,10 @@ using BaseDestroy = void (*)(void*);
 using SizedDelete = void (*)(void*, size_t);
 using IsSupported = bool (*)(void*, int32_t);
 using CodecInfo = bool (*)(int32_t, void*, uint8_t*, void*);
-using SetCodecConfig = bool (*)(void*, const uint8_t*, bool, uint8_t*);
+using SetCodecConfig = uint8_t (*)(void*, const uint8_t*, bool, uint8_t*);
 using SessionCall = void (*)();
 using SetupCodec = bool (*)(const void*);
+using SetupCodecAddr = bool (*)(const void*, uint64_t);
 
 char g_image_path[512];
 uintptr_t g_image_base;
@@ -92,9 +93,10 @@ void construct_base(void* object, const CodecPlugin& codec) {
     const size_t length = strnlen(codec.name, sizeof(name.bytes) - 2);
     name.bytes[0] = static_cast<uint8_t>(length * 2);
     memcpy(name.bytes + 1, codec.name, length);
-    memset(object, 0, kCodecObjectSize);
-    base_construct(object, codec.index, codec.codec_id, &name, codec.priority);
-    info("codec_constructed", codec.index, 0);
+    const int32_t idx = plugin_index(codec);
+    memset(object, 0, codec_layout().object_size);
+    base_construct(object, idx, codec.codec_id, &name, codec.priority);
+    info("codec_constructed", idx, 0);
 }
 void destroy_base(void* object) { base_destroy(object); }
 void free_object(void* object, size_t size) { sized_delete(object, size); }
@@ -108,11 +110,15 @@ struct SessionTrioState {
     uint32_t configured_rate;
     uint32_t session_rate;
     bool session_started;
+    bool session_registered;
     int id;
 };
 
-SessionTrioState g_qcom_session{{}, {}, {}, 0, 0, false, 1};
-SessionTrioState g_aosp_session{{}, {}, {}, 0, 0, false, 2};
+SessionTrioState g_qcom_session{{}, {}, {}, 0, 0, false, false, 1};
+SessionTrioState g_aosp_session{{}, {}, {}, 0, 0, false, false, 2};
+SessionTrioState g_mtk_aidl_session{{}, {}, {}, 0, 0, false, false, 12};
+SessionTrioState g_mtk_aosp_session{{}, {}, {}, 0, 0, false, false, 11};
+SessionTrioState g_mtk_vendor_session{{}, {}, {}, 0, 0, false, false, 13};
 
 uint32_t encoder_rate;
 bool encoder_rate_pending;
@@ -122,6 +128,7 @@ void handle_start_session(SessionTrioState& s) {
     reinterpret_cast<SessionCall>(s.start_backup)();
     s.session_started = true;
     s.session_rate = s.configured_rate;
+    s.session_registered = s.configured_rate != 0;
 }
 
 void handle_end_session(SessionTrioState& s) {
@@ -130,21 +137,37 @@ void handle_end_session(SessionTrioState& s) {
     s.session_rate = 0;
 }
 
-bool handle_setup_codec(SessionTrioState& s, const void* config) {
-    bool result = reinterpret_cast<SetupCodec>(s.setup_backup)(config);
+void after_setup_codec(SessionTrioState& s) {
     if (!is_module_enabled()) {
         encoder_rate_pending = false;
         s.configured_rate = 0;
-        return result;
+        return;
     }
     const bool new_registered_codec = encoder_rate_pending;
     s.configured_rate = encoder_rate_pending ? encoder_rate : 0;
     encoder_rate_pending = false;
-    if (kSessionRestartOn && s.configured_rate && new_registered_codec) {
+    const bool registered = s.configured_rate != 0;
+    if (s.session_started && registered != s.session_registered) {
+        info("session_switch", s.session_registered, registered);
+        handle_end_session(s);
+        handle_start_session(s);
+    } else if (kSessionRestartOn && s.configured_rate &&
+               (new_registered_codec || (s.session_started && s.session_rate && s.session_rate != s.configured_rate))) {
         info("session_restart", s.id, static_cast<int>(s.configured_rate));
         if (s.session_started) handle_end_session(s);
         handle_start_session(s);
     }
+}
+
+bool handle_setup_codec(SessionTrioState& s, const void* config) {
+    bool result = reinterpret_cast<SetupCodec>(s.setup_backup)(config);
+    after_setup_codec(s);
+    return result;
+}
+
+bool handle_setup_codec_addr(SessionTrioState& s, const void* config, uint64_t raw_addr) {
+    bool result = reinterpret_cast<SetupCodecAddr>(s.setup_backup)(config, raw_addr);
+    after_setup_codec(s);
     return result;
 }
 
@@ -155,6 +178,24 @@ bool observe_qcom_setup(const void* c) { return handle_setup_codec(g_qcom_sessio
 void observe_aosp_start() { handle_start_session(g_aosp_session); }
 void observe_aosp_end() { handle_end_session(g_aosp_session); }
 bool observe_aosp_setup(const void* c) { return handle_setup_codec(g_aosp_session, c); }
+
+void observe_mtk_aidl_start() { handle_start_session(g_mtk_aidl_session); }
+void observe_mtk_aidl_end() { handle_end_session(g_mtk_aidl_session); }
+bool observe_mtk_aidl_setup(const void* c, uint64_t addr) {
+    return handle_setup_codec_addr(g_mtk_aidl_session, c, addr);
+}
+
+void observe_mtk_aosp_start() { handle_start_session(g_mtk_aosp_session); }
+void observe_mtk_aosp_end() { handle_end_session(g_mtk_aosp_session); }
+bool observe_mtk_aosp_setup(const void* c, uint64_t addr) {
+    return handle_setup_codec_addr(g_mtk_aosp_session, c, addr);
+}
+
+void observe_mtk_vendor_start() { handle_start_session(g_mtk_vendor_session); }
+void observe_mtk_vendor_end() { handle_end_session(g_mtk_vendor_session); }
+bool observe_mtk_vendor_setup(const void* c, uint64_t addr) {
+    return handle_setup_codec_addr(g_mtk_vendor_session, c, addr);
+}
 
 int32_t system_index(const uint8_t* codec) {
     return reinterpret_cast<int32_t (*)(const uint8_t*)>(vendor_index_backup)(codec);
@@ -211,7 +252,7 @@ const EncoderInterface* route_generic_encoder(const uint8_t* codec) {
     __atomic_store_n(&l2hc_encoder_active, plugin != nullptr, __ATOMIC_RELAXED);
     if (plugin) {
         const EncoderInterface* result = plugin->encoder();
-        if (logs_left(&vendor_logs)) info("generic_encoder", result != nullptr, plugin->index);
+        if (logs_left(&vendor_logs)) info("generic_encoder", result != nullptr, plugin_index(*plugin));
         return result;
     }
     return reinterpret_cast<GenericEncoder>(generic_encoder_backup)(codec);
@@ -230,25 +271,34 @@ unsigned int route_start_req(uint8_t* handles, uint8_t count) {
         info("start_req_fail", static_cast<int>(result),
              handles && count ? static_cast<int>(handles[0]) : -1);
     }
+    const size_t ccb_off = codec_layout().scb_ccb_offset;
     auto scb = reinterpret_cast<ScbByHdl>(scb_by_hdl_backup);
+    unsigned int active_handle = 0;
     for (unsigned int h = 1; h <= 96; ++h) {
         void* p = scb(static_cast<uint16_t>(h));
         if (!p) continue;
-        // Verified in PLK110 AVDT_StartReq (0xad2c30): checks p_scb + 0x1f0 != nullptr.
-        void* const ccb = *reinterpret_cast<void* const*>(
-            static_cast<const uint8_t*>(p) + 0x1f0);
+        // ColorOS 17: p_scb + 0x1f0; MediaTek Android 17: p_scb + 0x1a8.
+        uintptr_t ccb = 0;
+        memcpy(&ccb, static_cast<const uint8_t*>(p) + ccb_off, sizeof(ccb));
         if (!ccb) continue;
-        uint8_t retry = static_cast<uint8_t>(h);
-        unsigned int again = original(&retry, 1);
-        if (logs_left(&start_fix_logs)) info("start_retry", static_cast<int>(h), static_cast<int>(again));
-        if (again == 0) {
-            if (handles && count) {
-                handles[0] = retry;
-                if (logs_left(&start_fix_logs))
-                    info("handle_writeback", static_cast<int>(retry), static_cast<int>(count));
-            }
-            return again;
+        if (active_handle != 0) {
+            if (logs_left(&start_fix_logs))
+                info("start_retry_ambiguous", static_cast<int>(active_handle), static_cast<int>(h));
+            return result;
         }
+        active_handle = h;
+    }
+    if (active_handle == 0) return result;
+    uint8_t retry = static_cast<uint8_t>(active_handle);
+    unsigned int again = original(&retry, 1);
+    if (logs_left(&start_fix_logs)) info("start_retry", static_cast<int>(active_handle), static_cast<int>(again));
+    if (again == 0) {
+        if (handles && count) {
+            handles[0] = retry;
+            if (logs_left(&start_fix_logs))
+                info("handle_writeback", static_cast<int>(retry), static_cast<int>(count));
+        }
+        return again;
     }
     return result;
 }
@@ -268,7 +318,8 @@ bool observe_init(void* codecs) {
     if (result && is_module_enabled()) {
         for (size_t i = 0; i < codec_count(); ++i) {
             const CodecPlugin* plugin = codec_at(i);
-            info("codec_enabled", is_supported(codecs, plugin->index), plugin->index);
+            const int32_t idx = plugin_index(*plugin);
+            info("codec_enabled", is_supported(codecs, idx), idx);
             if (plugin->on_stack_ready) plugin->on_stack_ready();
         }
     }
@@ -352,7 +403,7 @@ void install_session_restart(const char* image_path, uintptr_t base) {
         reinterpret_cast<void*>(&observe_qcom_start),
         reinterpret_cast<void*>(&observe_qcom_end),
         g_qcom_session);
-    // Fallback / AOSP generic path
+    // Fallback / AOSP generic path (1-arg setup_codec)
     install_session_trio(
         image_path, base,
         "_ZN9bluetooth5audio4a2dp11setup_codecERKNS1_24ahal_codec_configurationE",
@@ -362,6 +413,41 @@ void install_session_restart(const char* image_path, uintptr_t base) {
         reinterpret_cast<void*>(&observe_aosp_start),
         reinterpret_cast<void*>(&observe_aosp_end),
         g_aosp_session);
+    // MediaTek Android 17 (vivo X300 OriginOS 7): 2-arg setup_codec(..., RawAddress).
+    // Hook AIDL trio first; fall back to generic/vendor MTK if AIDL trio is absent.
+    if (stack_profile() == StackProfile::kMtkApi37) {
+        install_session_trio(
+            image_path, base,
+            "_ZN9bluetooth5audio4aidl4a2dp11setup_codecERKNS0_4a2dp24ahal_codec_configurationE10RawAddress",
+            "_ZN9bluetooth5audio4aidl4a2dp13start_sessionEv",
+            "_ZN9bluetooth5audio4aidl4a2dp11end_sessionEv",
+            reinterpret_cast<void*>(&observe_mtk_aidl_setup),
+            reinterpret_cast<void*>(&observe_mtk_aidl_start),
+            reinterpret_cast<void*>(&observe_mtk_aidl_end),
+            g_mtk_aidl_session);
+        if (!g_mtk_aidl_session.setup_backup) {
+            install_session_trio(
+                image_path, base,
+                "_ZN9bluetooth5audio4a2dp11setup_codecERKNS1_24ahal_codec_configurationE10RawAddress",
+                "_ZN9bluetooth5audio4a2dp13start_sessionEv",
+                "_ZN9bluetooth5audio4a2dp11end_sessionEv",
+                reinterpret_cast<void*>(&observe_mtk_aosp_setup),
+                reinterpret_cast<void*>(&observe_mtk_aosp_start),
+                reinterpret_cast<void*>(&observe_mtk_aosp_end),
+                g_mtk_aosp_session);
+        }
+        if (!g_mtk_aidl_session.setup_backup && !g_mtk_aosp_session.setup_backup) {
+            install_session_trio(
+                image_path, base,
+                "_ZN6vendor8mediatek9bluetooth5audio4a2dp11setup_codecERKN9bluetooth5audio4a2dp24ahal_codec_configurationE10RawAddress",
+                "_ZN6vendor8mediatek9bluetooth5audio4a2dp13start_sessionEv",
+                "_ZN6vendor8mediatek9bluetooth5audio4a2dp11end_sessionEv",
+                reinterpret_cast<void*>(&observe_mtk_vendor_setup),
+                reinterpret_cast<void*>(&observe_mtk_vendor_start),
+                reinterpret_cast<void*>(&observe_mtk_vendor_end),
+                g_mtk_vendor_session);
+        }
+    }
 }
 
 bool route_codec_info(int32_t index, void* codec_id, uint8_t* caps, void* cfg,
@@ -377,7 +463,7 @@ bool route_codec_info(int32_t index, void* codec_id, uint8_t* caps, void* cfg,
         memcpy(codec_id, &id, sizeof(id));
     }
     if (caps) {
-        memset(caps, 0, kCodecInfoSize);
+        memset(caps, 0, codec_layout().codec_info_size);
         plugin->init_capability(caps);
     }
     if (cfg) {
@@ -407,20 +493,20 @@ bool route_codec_info_aosp_aidl(int32_t i, void* id, uint8_t* caps, void* cfg) {
     return route_codec_info(i, id, caps, cfg, codec_info_aosp_aidl_backup);
 }
 
-bool route_set_codec_config(void* self, const uint8_t* peer, bool is_cap, uint8_t* result) {
+uint8_t route_set_codec_config(void* self, const uint8_t* peer, bool is_cap, uint8_t* result) {
     const auto original = reinterpret_cast<SetCodecConfig>(set_codec_config_backup);
-    const bool accepted = original ? original(self, peer, is_cap, result) : false;
-    if (!is_module_enabled()) return accepted;
+    const uint8_t status = original ? original(self, peer, is_cap, result) : 0xffU;
+    if (!is_module_enabled()) return status;
     const CodecPlugin* plugin = peer ? codec_for_info(peer) : nullptr;
-    if (!plugin || !plugin->make_config || !result) return accepted;
+    if (!plugin || !plugin->make_config || !result) return status;
     uint8_t config[12] = {0};
-    if (!plugin->make_config(self, peer, config)) return accepted;
+    if (!plugin->make_config(self, peer, config)) return status;
     memcpy(result, config, sizeof(config));
     if (logs_left(&vendor_logs)) {
-        info("set_config_result", static_cast<int>(is_cap), plugin->index);
+        info("set_config_result", static_cast<int>(is_cap), plugin_index(*plugin));
         info("set_config_bytes", config[7], config[8]);
     }
-    return true;
+    return 0U;  // A2DP_SUCCESS (tA2DP_STATUS)
 }
 
 void install_set_config(const char* image_path, uintptr_t base) {
@@ -548,6 +634,22 @@ void install_write_req(const char* image_path, uintptr_t base) {
     info("write_req_installed", 1, 0);
 }
 
+void detect_stack_profile(const char* image_path, uintptr_t base) {
+    // Use MediaTek-unique sentinels (note: OPLUS also defines setHdtStatus, so do NOT use
+    // setHdtStatus alone here; setLdacAbrBlacklist and vendor::mediatek::... are MTK-exclusive).
+    void* mtk_ldac_abr = nullptr;
+    void* mtk_setup = nullptr;
+    SymbolQuery queries[] = {
+        {"_ZN15A2dpCodecConfig19setLdacAbrBlacklistEh", &mtk_ldac_abr},
+        {"_ZN6vendor8mediatek9bluetooth5audio4a2dp11setup_codecERKN9bluetooth5audio4a2dp24ahal_codec_configurationE10RawAddress",
+         &mtk_setup},
+    };
+    resolve_symbols(image_path, base, queries, 2);
+    const bool mtk = (mtk_ldac_abr != nullptr) || (mtk_setup != nullptr);
+    set_stack_profile(mtk ? StackProfile::kMtkApi37 : StackProfile::kColorOs17);
+    info("stack_profile", mtk ? 1 : 0, static_cast<int>(codec_layout().object_size));
+}
+
 size_t bind_codecs(const StackApi& stack) {
     const CodecPlugin* const* list = nullptr;
     size_t count = 0;
@@ -556,7 +658,7 @@ size_t bind_codecs(const StackApi& stack) {
     size_t kept = 0;
     for (size_t i = 0; i < count && kept < kMaxCodecs; ++i) {
         const bool bound = list[i]->bind(stack);
-        info("codec_bound", bound, list[i]->index);
+        info("codec_bound", bound, plugin_index(*list[i]));
         if (bound) usable[kept++] = list[i];
     }
     set_codecs(usable, kept);
@@ -635,6 +737,7 @@ void install() {
     for (size_t i = 0; i < kQueries; ++i)
         if (!*queries[i].address) info("symbol_missing", static_cast<int>(i), 0);
     if (resolved != kQueries) return;
+    detect_stack_profile(g_image_path, image.base);
     if (bind_codecs({reinterpret_cast<Allocate>(allocate_target), g_image_path, image.base}) == 0) {
         info("no_codecs", 0, 0);
         return;
@@ -727,6 +830,7 @@ void try_install() { install(); }
 bool is_stack_installed() { return __atomic_load_n(&g_stack_installed, __ATOMIC_RELAXED); }
 int resolved_symbol_count() { return __atomic_load_n(&g_resolved_count, __ATOMIC_RELAXED); }
 bool is_encoder_bound() { return __atomic_load_n(&g_encoder_bound, __ATOMIC_RELAXED); }
+bool is_mtk_stack() { return stack_profile() == StackProfile::kMtkApi37; }
 
 }  // namespace port
 

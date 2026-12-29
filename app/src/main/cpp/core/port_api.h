@@ -21,6 +21,7 @@ void try_install();
 bool is_stack_installed();
 int resolved_symbol_count();
 bool is_encoder_bound();
+bool is_mtk_stack();
 
 using HookFn = int (*)(void*, void*, void**);
 using UnhookFn = int (*)(void*);

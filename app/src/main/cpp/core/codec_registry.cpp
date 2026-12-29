@@ -4,7 +4,20 @@ namespace port {
 namespace {
 const CodecPlugin* codecs[kMaxCodecs];
 size_t count;
+int32_t active_profile = static_cast<int32_t>(StackProfile::kColorOs17);
 }  // namespace
+
+void set_stack_profile(StackProfile profile) {
+    __atomic_store_n(&active_profile, static_cast<int32_t>(profile), __ATOMIC_RELEASE);
+}
+
+StackProfile stack_profile() {
+    return static_cast<StackProfile>(__atomic_load_n(&active_profile, __ATOMIC_ACQUIRE));
+}
+
+const CodecLayout& codec_layout() {
+    return stack_profile() == StackProfile::kMtkApi37 ? kMtkApi37Layout : kColorOs17Layout;
+}
 
 void set_codecs(const CodecPlugin* const* list, size_t size) {
     count = 0;
@@ -19,7 +32,7 @@ const CodecPlugin* codec_at(size_t position) { return position < count ? codecs[
 
 int codec_position(int32_t index) {
     for (size_t i = 0; i < count; ++i) {
-        if (codecs[i]->index == index) return static_cast<int>(i);
+        if (plugin_index(*codecs[i]) == index) return static_cast<int>(i);
     }
     return -1;
 }

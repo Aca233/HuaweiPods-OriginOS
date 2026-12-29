@@ -29,7 +29,7 @@ uint32_t preferred_rate_hz = 0;
 uint32_t last_rate_request = 0;
 
 void set_audio(void* object, size_t offset, uint32_t rates) {
-    port::codec_object::set_audio(object, offset, kIndex, rates, kBits24, kStereo);
+    port::codec_object::set_audio(object, offset, active_index(), rates, kBits24, kStereo);
 }
 
 void set_info(uint8_t* target, const uint8_t* source, size_t size) {
@@ -46,9 +46,11 @@ uint32_t last_rate_request_value() {
 bool init_codec(void* object) {
     uint8_t capability[kInfoSize];
     make_capability(capability);
-    set_audio(object, kLocal, kRate48k | kRate96k);
-    set_audio(object, kCapability, kRate48k | kRate96k);
-    set_info(field(object, kOta), capability, kInfoSize);
+    set_audio(object, off_local(), kRate48k | kRate96k);
+    if (has_capability_block()) {
+        set_audio(object, off_capability(), kRate48k | kRate96k);
+    }
+    set_info(field(object, off_ota()), capability, kInfoSize);
     return true;
 }
 
@@ -74,10 +76,12 @@ static uint32_t stack_rates_from_peer(const uint8_t* peer) {
 bool set_peer_capability(void* object, const uint8_t* peer) {
     if (!supports_profile(peer)) return false;
     uint32_t rates = stack_rates_from_peer(peer);
-    set_audio(object, kLocal, rates);
-    set_audio(object, kCapability, rates);
-    set_audio(object, kSelectable, rates);
-    set_info(field(object, kPeerCapability), peer, kInfoSize);
+    set_audio(object, off_local(), rates);
+    if (has_capability_block()) {
+        set_audio(object, off_capability(), rates);
+    }
+    set_audio(object, off_selectable(), rates);
+    set_info(field(object, off_peer_capability()), peer, kInfoSize);
     return true;
 }
 
@@ -93,9 +97,9 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
     //
     // and the L2HC stream renegotiate together, with no manual reconnect.
     const uint32_t want_hz = requested_rate_for(object);
-    // a=栈写入 kUser+8 的请求（SAMPLE_RATE 位：1=44.1k/2=48k/4=88.2k/8=96k），
+    // a=栈写入 user+8 的请求（SAMPLE_RATE 位：1=44.1k/2=48k/4=88.2k/8=96k），
     // b=最终采用的 Hz。192k(0x10) 等不支持值在 requested_rate_for 里被过滤为 0。
-    port::info("l2hc_rate_select", static_cast<int>(get_u32(object, kUser + 8)),
+    port::info("l2hc_rate_select", static_cast<int>(get_u32(object, off_user() + 8)),
                static_cast<int>(want_hz));
     if (!make_config_for_rate(peer, config, want_hz))
         return is_capability ? kUnsupported : kBadCodec;
@@ -122,10 +126,12 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
     framed[1] = 0x00;   // 媒体类型：音频
     memcpy(framed + 2, config, kInfoSize);
     set_info(selected, framed, sizeof(framed));
-    set_info(field(object, kOta), framed, sizeof(framed));
-    set_info(field(object, kPeerConfig), peer, kInfoSize);
-    set_audio(object, kCurrent, rates);
-    set_audio(object, kCapability, rates);
+    set_info(field(object, off_ota()), framed, sizeof(framed));
+    set_info(field(object, off_peer_config()), peer, kInfoSize);
+    set_audio(object, off_current(), rates);
+    if (has_capability_block()) {
+        set_audio(object, off_capability(), rates);
+    }
     return kSuccess;
 }
 
@@ -144,7 +150,7 @@ uint32_t requested_rate_for(const void* object) {
     uint32_t want_hz = __atomic_load_n(&preferred_rate_hz, __ATOMIC_RELAXED);
     uint32_t requested = 0;
     if (object) {
-        requested = get_u32(object, kUser + 8);
+        requested = get_u32(object, off_user() + 8);
         // 记录本次协商栈实际写入的显式请求，供 Java 判定是否为用户下拉选择。
         __atomic_store_n(&last_rate_request, requested, __ATOMIC_RELAXED);
         // kUser+8 是 AOSP SAMPLE_RATE 位；只认编码器支持的 4 档，

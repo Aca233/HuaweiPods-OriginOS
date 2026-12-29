@@ -23,6 +23,7 @@ internal object L2hcCodecTypes {
     fun installCreateFromType(module: XposedModule) {
         if (!createHookInstalled.compareAndSet(false, true)) return
         runCatching {
+            val activeIndex = L2hcConstants.activeCodecIndex()
             val type = createCodecType()
             l2hcCodecType = type
             val method = BluetoothCodecType::class.java.getDeclaredMethod(
@@ -32,12 +33,12 @@ internal object L2hcCodecTypes {
             module.hook(method)
                 .intercept { chain ->
                     val arg = (chain.args.getOrNull(0) as? Number)?.toInt()
-                    if (arg == L2hcConstants.CODEC_INDEX) l2hcCodecType else chain.proceed()
+                    if (arg == activeIndex) l2hcCodecType else chain.proceed()
                 }
             module.log(
                 AndroidLog.INFO,
                 TAG,
-                "installed BluetoothCodecType.createFromType for index=${L2hcConstants.CODEC_INDEX}",
+                "installed BluetoothCodecType.createFromType for index=$activeIndex",
             )
         }.onFailure { error ->
             createHookInstalled.set(false)
@@ -48,6 +49,7 @@ internal object L2hcCodecTypes {
     fun installCodecName(module: XposedModule) {
         if (!codecNameHookInstalled.compareAndSet(false, true)) return
         runCatching {
+            val activeIndex = L2hcConstants.activeCodecIndex()
             val method = BluetoothCodecConfig::class.java.getDeclaredMethod(
                 "getCodecName",
                 Int::class.javaPrimitiveType,
@@ -55,12 +57,12 @@ internal object L2hcCodecTypes {
             module.hook(method)
                 .intercept { chain ->
                     val arg = (chain.args.getOrNull(0) as? Number)?.toInt()
-                    if (arg == L2hcConstants.CODEC_INDEX) L2hcConstants.CODEC_NAME else chain.proceed()
+                    if (arg == activeIndex) L2hcConstants.CODEC_NAME else chain.proceed()
                 }
             module.log(
                 AndroidLog.INFO,
                 TAG,
-                "installed BluetoothCodecConfig.getCodecName for index=${L2hcConstants.CODEC_INDEX}",
+                "installed BluetoothCodecConfig.getCodecName for index=$activeIndex",
             )
         }.onFailure { error ->
             codecNameHookInstalled.set(false)
@@ -103,6 +105,7 @@ internal object L2hcCodecTypes {
         // to advertise CODEC_ID_OPUS across Binder so AudioSystem maps it to AUDIO_FORMAT_OPUS (0x08000000)
         // and routes to the software Bluetooth Audio HAL instead of falling back to offloaded SBC.
         runCatching {
+            val activeIndex = L2hcConstants.activeCodecIndex()
             val swType = swRoutingCodecType ?: createCodecType(L2hcConstants.AUDIO_SW_ROUTING_CODEC_ID)
                 .also { swRoutingCodecType = it }
             val nativeTypeField = runCatching {
@@ -119,9 +122,13 @@ internal object L2hcCodecTypes {
                 .intercept { chain ->
                     val type = chain.thisObject as? BluetoothCodecType ?: return@intercept chain.proceed()
                     if (type === swType) return@intercept chain.proceed()
-                    val isL2hc = type.codecId == L2hcConstants.CODEC_ID ||
-                        (type.codecName == L2hcConstants.CODEC_NAME &&
-                            nativeTypeField?.getInt(type) == L2hcConstants.CODEC_INDEX)
+                    val nativeType = runCatching { nativeTypeField?.getInt(type) }.getOrNull() ?: -1
+                    val isL2hc = L2hcConstants.matchesRaw(
+                        actualType = nativeType,
+                        actualCodecId = type.codecId,
+                        actualName = type.codecName,
+                        expectedIndex = activeIndex,
+                    )
                     if (!isL2hc) return@intercept chain.proceed()
                     val dest = chain.args.getOrNull(0) as? Parcel ?: return@intercept chain.proceed()
                     val flags = (chain.args.getOrNull(1) as? Number)?.toInt() ?: 0
@@ -131,7 +138,7 @@ internal object L2hcCodecTypes {
             module.log(
                 AndroidLog.INFO,
                 TAG,
-                "installed BluetoothCodecType.writeToParcel SW routing hook (codecId=0x100e0ff)",
+                "installed BluetoothCodecType.writeToParcel SW routing hook (index=$activeIndex codecId=0x100e0ff)",
             )
         }.onFailure { error ->
             statusHookInstalled.set(false)
@@ -142,7 +149,7 @@ internal object L2hcCodecTypes {
     private fun createCodecType(codecId: Long = L2hcConstants.CODEC_ID): BluetoothCodecType {
         val parcel = Parcel.obtain()
         return try {
-            parcel.writeInt(L2hcConstants.CODEC_INDEX)
+            parcel.writeInt(L2hcConstants.activeCodecIndex())
             parcel.writeLong(codecId)
             parcel.writeString(L2hcConstants.CODEC_NAME)
             parcel.setDataPosition(0)

@@ -15,9 +15,11 @@ struct FactoryCallbacks {
 
 class Factory {
 public:
-    // tables[i] is the vtable of codec_at(i).
-    Factory(FactoryCallbacks callbacks, const CodecTable* tables)
-        : callbacks_(callbacks), tables_(tables) {}
+    // tables[i] is the 12-slot ColorOS vtable of codec_at(i); mtk_tables[i] is the 13-slot MTK
+    // Android 17 vtable used when codec_layout().mtk_vtable is true.
+    Factory(FactoryCallbacks callbacks, const CodecTable* tables,
+            const CodecTableMtk* mtk_tables = nullptr)
+        : callbacks_(callbacks), tables_(tables), mtk_tables_(mtk_tables) {}
     bool initialize(void* codecs);
     bool supports(int32_t index);
     void construct_extension(void* storage, int32_t index, bool source);
@@ -28,6 +30,7 @@ public:
 private:
     FactoryCallbacks callbacks_;
     const CodecTable* tables_;
+    const CodecTableMtk* mtk_tables_;
     bool collision_[kMaxCodecs] = {};
     bool constructed_[kMaxCodecs] = {};
 };

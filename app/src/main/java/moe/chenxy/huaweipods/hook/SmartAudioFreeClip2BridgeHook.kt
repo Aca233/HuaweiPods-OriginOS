@@ -456,15 +456,7 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
         val serviceClass = runCatching {
             findClass("com.huawei.audiodevicekit.drouter.core.eqadjust.EqAdjustService")
         }.getOrNull() ?: return null
-        val helperClass = runCatching { findClass("ta.a") }.getOrNull() ?: return null
-        val resolveMethod = helperClass.declaredMethods.firstOrNull { method ->
-            method.name == "a" && method.parameterTypes.contentEquals(
-                arrayOf(Class::class.java, String::class.java),
-            )
-        } ?: return null
-        val service = resolveMethod.apply { isAccessible = true }
-            .invoke(null, serviceClass, "/eqadjust/service/EqAdjustApi")
-            ?.takeIf { serviceClass.isInstance(it) }
+        val service = resolveViaDRouter(serviceClass, "/eqadjust/service/EqAdjustApi")
             ?: return null
         val listenerClass = runCatching {
             findClass("com.huawei.audiodevicekit.drouter.core.eqadjust.EqAdjustService\$IEqGetAdjustListener")
@@ -598,12 +590,29 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
         return BridgeResult(true)
     }
 
+    private fun resolveViaDRouter(serviceClass: Class<*>, path: String): Any? {
+        // v2.0.8.343 uses fg.a.b(Class, String); older SmartAudio uses ta.a.a(Class, String).
+        for (className in listOf("fg.a", "ta.a")) {
+            val helperClass = runCatching { findClass(className) }.getOrNull() ?: continue
+            val resolveMethod = helperClass.declaredMethods.singleOrNull { method ->
+                java.lang.reflect.Modifier.isStatic(method.modifiers) &&
+                    method.returnType != Void.TYPE &&
+                    method.parameterTypes.contentEquals(arrayOf(Class::class.java, String::class.java))
+            } ?: continue
+            val instance = runCatching {
+                resolveMethod.isAccessible = true
+                resolveMethod.invoke(null, serviceClass, path)
+            }.getOrNull()
+            if (instance != null && serviceClass.isInstance(instance)) {
+                return instance
+            }
+        }
+        return null
+    }
+
     private fun currentDeviceAddress(): String? = runCatching {
         val pluginClass = findClass("com.huawei.audiodevicekit.kitutils.plugin.Plugin")
-        val busClass = findClass("q7.a")
-        // On SmartAudio v2.0.8.343+, obfuscated `q7.a` may collide with unrelated classes (e.g. ZXing).
-        // Verify it actually declares Huawei CurrentDeviceBus methods before passing to Plugin.get().
-        if (!isCompatibleCurrentDeviceBusClass(busClass)) return@runCatching null
+        val busClass = resolveCurrentDeviceBusInterface() ?: return@runCatching null
         val getPlugin = pluginClass.declaredMethods.firstOrNull { method ->
             method.name == "get" && method.parameterTypes.contentEquals(arrayOf(Class::class.java))
         }?.apply { isAccessible = true } ?: return@runCatching null
@@ -614,6 +623,26 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
             direct ?: info?.let { invokeNoArg(it, "c") as? String },
         )
     }.getOrNull()
+
+    internal fun resolveCurrentDeviceBusInterface(classLoader: ClassLoader? = null): Class<*>? {
+        val adapter = runCatching {
+            if (classLoader != null) {
+                Class.forName(
+                    "com.huawei.audiodevicekit.devicerouter.DefaultCurrentDeviceBusAdapter",
+                    false,
+                    classLoader,
+                )
+            } else {
+                findClass("com.huawei.audiodevicekit.devicerouter.DefaultCurrentDeviceBusAdapter")
+            }
+        }.getOrNull()
+        val fromAdapter = adapter?.interfaces?.firstOrNull(::isCompatibleCurrentDeviceBusClass)
+        if (fromAdapter != null) return fromAdapter
+        val legacy = runCatching {
+            if (classLoader != null) Class.forName("q7.a", false, classLoader) else findClass("q7.a")
+        }.getOrNull()
+        return legacy?.takeIf(::isCompatibleCurrentDeviceBusClass)
+    }
 
     internal fun isCompatibleCurrentDeviceBusClass(busClass: Class<*>): Boolean =
         busClass.isInterface && busClass.methods.any { method ->

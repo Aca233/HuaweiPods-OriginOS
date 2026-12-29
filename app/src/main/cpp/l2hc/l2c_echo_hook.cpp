@@ -10,6 +10,7 @@
 #include "l2c_echo_rsp.h"
 #include "l2c_echo_state.h"
 #include "l2c_sdp_forge.h"
+#include "l2c_signaling_filter.h"
 #include "port_api.h"
 
 namespace l2hc {
@@ -29,18 +30,22 @@ using LinkCheckSendPkts = void (*)(void*, uint16_t, void*);
 using FindLcbByBd = void* (*)(const void*, int);
 // void bta_av_conn_cback(uint8_t handle, const RawAddress& addr, uint8_t event, tAVDT_CTRL* ctrl, uint8_t scb_index)
 using AvdtConnCb = void (*)(uint8_t, const void*, uint8_t, void*, uint8_t);
+// MTK/AOSP raw L2CAP signaling hook fallback:
+// void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len)
+using ProcessL2capCmd = void (*)(void*, uint8_t*, uint16_t);
 
 constexpr char kSymOplusEchoCmd[] = "_Z34oplus_l2c_main_handle_echo_commandP8tL2C_LCBhhPht";
 constexpr char kSymSendRsp[] = "_Z23l2cu_send_peer_echo_rspP8tL2C_LCBhPht";
 constexpr char kSymBuildHdr[] = "_Z17l2cu_build_headerP8tL2C_LCBthh";
+constexpr char kSymBuildHdrLocal[] = "_ZL17l2cu_build_headerP8tL2C_LCBthh";
+constexpr char kSymProcessL2capCmd[] = "_ZL17process_l2cap_cmdP8tL2C_LCBPht";
 constexpr char kSymSendPkts[] = "_Z24l2c_link_check_send_pktsP8tL2C_LCBtP6BT_HDR";
 constexpr char kSymFindLcb[] = "_Z24l2cu_find_lcb_by_bd_addrRK10RawAddress13tBT_TRANSPORT";
 constexpr char kSymConnCb[] = "_Z17bta_av_conn_cbackhRK10RawAddresshP10tAVDT_CTRLh";
 
-constexpr uint8_t kL2capCmdEchoReq = 0x08;
-constexpr uint8_t kL2capCmdEchoRsp = 0x09;
-constexpr size_t kLcbBdAddrOffset = 0x38;   // Verified in oplus_L2CA_recv_peer_echo_req
-constexpr size_t kL2cPayloadOffset = 0x14;  // Verified in l2cu_send_peer_echo_rsp / l2cu_build_header
+constexpr size_t kColorOsLcbBdAddrOffset = 0x38;  // Verified in oplus_L2CA_recv_peer_echo_req
+constexpr size_t kMtkLcbBdAddrOffset = 0x48;      // Verified in vivo X300 l2cu_find_lcb_by_bd_addr
+constexpr size_t kL2cPayloadOffset = 0x14;        // Verified in l2cu_build_header on both ColorOS & MTK
 constexpr uint16_t kMaxEchoPayload = 512;
 
 std::atomic<bool> g_enabled{false};
@@ -48,11 +53,13 @@ std::atomic<bool> g_installed{false};
 std::atomic<uint8_t> g_next_sig_id{1};
 
 OplusEchoCmdCb original_oplus_echo_cmd = nullptr;
+ProcessL2capCmd original_process_l2cap_cmd = nullptr;
 SendPeerRsp send_peer_rsp = nullptr;
 BuildHeader build_header = nullptr;
 LinkCheckSendPkts link_check_send_pkts = nullptr;
 FindLcbByBd find_lcb_by_bd = nullptr;
 AvdtConnCb original_conn_cb = nullptr;
+bool use_mtk_raw_transport = false;
 
 State state;
 
@@ -83,21 +90,39 @@ uint8_t alloc_signal_id() {
     return cur == 0 ? 1 : cur;
 }
 
-bool send_request_lcb(void* lcb, const uint8_t* frame, int len) {
+bool send_echo_pkt_lcb(void* lcb, uint8_t cmd_code, uint8_t sig_id,
+                       const uint8_t* frame, int len) {
     if (!lcb || !build_header || !link_check_send_pkts || !frame || len <= 0 ||
         len > static_cast<int>(kMaxEchoPayload)) {
         return false;
     }
-    const uint8_t sig_id = alloc_signal_id();
-    void* p_buf = build_header(lcb, static_cast<uint16_t>(len), kL2capCmdEchoReq, sig_id);
+    void* p_buf = build_header(lcb, static_cast<uint16_t>(len), cmd_code, sig_id);
     if (!p_buf) {
         port::info("echo_build_hdr_null", len, sig_id);
         return false;
     }
     memcpy(static_cast<uint8_t*>(p_buf) + kL2cPayloadOffset, frame, static_cast<size_t>(len));
     link_check_send_pkts(lcb, 0, p_buf);
+    return true;
+}
+
+bool send_request_lcb(void* lcb, const uint8_t* frame, int len) {
+    if (!send_echo_pkt_lcb(lcb, kL2capCmdEchoReq, alloc_signal_id(), frame, len)) {
+        return false;
+    }
     state.note_tx(frame, static_cast<size_t>(len));
     port::info("echo_req_sent", len, frame[1]);
+    return true;
+}
+
+bool send_response_lcb(void* lcb, uint8_t rsp_id, uint8_t* frame, uint16_t len) {
+    if (use_mtk_raw_transport) {
+        // Send Echo Rsp directly via l2cu_build_header + l2c_link_check_send_pkts to avoid
+        // MTK l2cu_send_peer_echo_rsp duplicate-id suppression at lcb+0x5b.
+        return send_echo_pkt_lcb(lcb, kL2capCmdEchoRsp, rsp_id, frame, len);
+    }
+    if (!send_peer_rsp) return false;
+    send_peer_rsp(lcb, rsp_id, frame, len);
     return true;
 }
 
@@ -186,8 +211,9 @@ void note_peer_sids(Link* lk, const uint8_t* value, size_t vl) {
     port::info("echo_peer_sids", static_cast<int>(vl), has9 ? 1 : 0);
 }
 
-bool handle_hiecho_frame(void* lcb, uint8_t cmd_code, uint8_t id, uint8_t* data, uint16_t len) {
-    const uint8_t* bd = static_cast<const uint8_t*>(lcb) + kLcbBdAddrOffset;
+bool handle_hiecho_frame(void* lcb, uint8_t cmd_code, uint8_t id, const uint8_t* data, uint16_t len) {
+    const size_t bd_offset = use_mtk_raw_transport ? kMtkLcbBdAddrOffset : kColorOsLcbBdAddrOffset;
+    const uint8_t* bd = static_cast<const uint8_t*>(lcb) + bd_offset;
 
     if (data[0] == kReqMagic && state.is_own_echo(data, len)) {
         port::info("echo_own_dropped", id, len);
@@ -242,29 +268,30 @@ bool handle_hiecho_frame(void* lcb, uint8_t cmd_code, uint8_t id, uint8_t* data,
             RspRule rule = kRuleNone;
             const int blen = build_rsp(&state, lk, data[1], data[2], data + 3,
                                        plen, s_payload, sizeof(s_payload), &rule);
-            if (blen > 0 && send_peer_rsp) {
+            if (blen > 0) {
                 const int rlen = build_response(data, s_payload,
                                                 static_cast<size_t>(blen),
                                                 s_response, sizeof(s_response));
                 if (rlen > 0) {
                     const uint8_t rsp_id = id != 0 ? id : alloc_signal_id();
-                    send_peer_rsp(lcb, rsp_id, s_response, static_cast<uint16_t>(rlen));
-                    state.note_tx(s_response, static_cast<size_t>(rlen));
-                    if (rule == kRuleEcho1 && s_echo_logs < 8) {
-                        ++s_echo_logs;
-                        port::info("echo_sdp_answered", id, rlen);
-                    }
-                    if (rule == kRuleSid && s_sid_logs < 8) {
-                        ++s_sid_logs;
-                        port::info("echo_sid_rsp", rlen, static_cast<int>(len));
-                    }
-                    if (rule == kRuleAudioCap && s_cap_logs < 8) {
-                        ++s_cap_logs;
-                        port::info("echo_audio_cap_rsp", s_payload[3], s_payload[7]);
-                    }
-                    if (rule == kRuleAt && s_at_logs < 8) {
-                        ++s_at_logs;
-                        port::info("echo_at_rsp", static_cast<int>(data[2]), rlen);
+                    if (send_response_lcb(lcb, rsp_id, s_response, static_cast<uint16_t>(rlen))) {
+                        state.note_tx(s_response, static_cast<size_t>(rlen));
+                        if (rule == kRuleEcho1 && s_echo_logs < 8) {
+                            ++s_echo_logs;
+                            port::info("echo_sdp_answered", id, rlen);
+                        }
+                        if (rule == kRuleSid && s_sid_logs < 8) {
+                            ++s_sid_logs;
+                            port::info("echo_sid_rsp", rlen, static_cast<int>(len));
+                        }
+                        if (rule == kRuleAudioCap && s_cap_logs < 8) {
+                            ++s_cap_logs;
+                            port::info("echo_audio_cap_rsp", s_payload[3], s_payload[7]);
+                        }
+                        if (rule == kRuleAt && s_at_logs < 8) {
+                            ++s_at_logs;
+                            port::info("echo_at_rsp", static_cast<int>(data[2]), rlen);
+                        }
                     }
                 }
             }
@@ -301,6 +328,28 @@ bool hook_oplus_echo_cmd(void* lcb, uint8_t cmd_code, uint8_t id, uint8_t* data,
     return original_oplus_echo_cmd
                ? original_oplus_echo_cmd(lcb, cmd_code, id, data, len)
                : false;
+}
+
+void hook_process_l2cap_cmd(void* p_lcb, uint8_t* p, uint16_t pkt_len) {
+    if (!g_enabled.load(std::memory_order_relaxed) || !port::is_module_enabled() ||
+        !p_lcb || !p || pkt_len < 4) {
+        if (original_process_l2cap_cmd) original_process_l2cap_cmd(p_lcb, p, pkt_len);
+        return;
+    }
+    uint8_t passthrough[672];
+    uint16_t passthrough_len = 0;
+    const size_t extracted = split_l2cap_signaling_pdu(
+        p, pkt_len, passthrough, sizeof(passthrough), &passthrough_len,
+        [p_lcb](uint8_t code, uint8_t id, const uint8_t* payload, uint16_t cmd_len) {
+            handle_hiecho_frame(p_lcb, code, id, payload, cmd_len);
+        });
+    if (extracted == 0) {
+        if (original_process_l2cap_cmd) original_process_l2cap_cmd(p_lcb, p, pkt_len);
+        return;
+    }
+    if (passthrough_len > 0 && original_process_l2cap_cmd) {
+        original_process_l2cap_cmd(p_lcb, passthrough, passthrough_len);
+    }
 }
 
 void hook_conn_cb(uint8_t handle, const void* addr, uint8_t event, void* ctrl,
@@ -340,6 +389,8 @@ bool install(const port::StackApi& stack) {
     void* echo_cmd_target = nullptr;
     void* send_rsp_target = nullptr;
     void* build_hdr_target = nullptr;
+    void* build_hdr_local_target = nullptr;
+    void* process_cmd_target = nullptr;
     void* send_pkts_target = nullptr;
     void* find_lcb_target = nullptr;
     void* conn_cb_target = nullptr;
@@ -347,6 +398,8 @@ bool install(const port::StackApi& stack) {
         {kSymOplusEchoCmd, &echo_cmd_target},
         {kSymSendRsp, &send_rsp_target},
         {kSymBuildHdr, &build_hdr_target},
+        {kSymBuildHdrLocal, &build_hdr_local_target},
+        {kSymProcessL2capCmd, &process_cmd_target},
         {kSymSendPkts, &send_pkts_target},
         {kSymFindLcb, &find_lcb_target},
         {kSymConnCb, &conn_cb_target},
@@ -355,19 +408,41 @@ bool install(const port::StackApi& stack) {
     size_t found = port::resolve_symbols(stack.image, stack.base, queries, kQueryCount);
     port::info("echo_symbols", static_cast<int>(found), static_cast<int>(kQueryCount));
 
-    if (echo_cmd_target && send_rsp_target && build_hdr_target && send_pkts_target && find_lcb_target) {
+    void* resolved_build_hdr = build_hdr_target ? build_hdr_target : build_hdr_local_target;
+    bool transport_ready = false;
+
+    if (echo_cmd_target && send_rsp_target && resolved_build_hdr && send_pkts_target && find_lcb_target) {
         send_peer_rsp = reinterpret_cast<SendPeerRsp>(send_rsp_target);
-        build_header = reinterpret_cast<BuildHeader>(build_hdr_target);
+        build_header = reinterpret_cast<BuildHeader>(resolved_build_hdr);
         link_check_send_pkts = reinterpret_cast<LinkCheckSendPkts>(send_pkts_target);
         find_lcb_by_bd = reinterpret_cast<FindLcbByBd>(find_lcb_target);
+        use_mtk_raw_transport = false;
 
         void* backup = nullptr;
         if (port::add_hook(echo_cmd_target, reinterpret_cast<void*>(&hook_oplus_echo_cmd),
                            &backup) == 0 && backup) {
             original_oplus_echo_cmd = reinterpret_cast<OplusEchoCmdCb>(backup);
+            transport_ready = true;
             port::info("echo_oplus_hook_installed", 1, 0);
         } else {
-            port::info("echo_hook_failed", 0, 0);
+            port::info("echo_hook_failed", 1, 0);
+        }
+    } else if (process_cmd_target && resolved_build_hdr && send_pkts_target && find_lcb_target) {
+        send_peer_rsp = reinterpret_cast<SendPeerRsp>(send_rsp_target);
+        build_header = reinterpret_cast<BuildHeader>(resolved_build_hdr);
+        link_check_send_pkts = reinterpret_cast<LinkCheckSendPkts>(send_pkts_target);
+        find_lcb_by_bd = reinterpret_cast<FindLcbByBd>(find_lcb_target);
+        use_mtk_raw_transport = true;
+
+        void* backup = nullptr;
+        if (port::add_hook(process_cmd_target, reinterpret_cast<void*>(&hook_process_l2cap_cmd),
+                           &backup) == 0 && backup) {
+            original_process_l2cap_cmd = reinterpret_cast<ProcessL2capCmd>(backup);
+            transport_ready = true;
+            port::info("echo_mtk_hook_installed", 2, 0);
+        } else {
+            use_mtk_raw_transport = false;
+            port::info("echo_hook_failed", 2, 0);
         }
     }
 
@@ -376,7 +451,7 @@ bool install(const port::StackApi& stack) {
         if (port::add_hook(conn_cb_target, reinterpret_cast<void*>(&hook_conn_cb),
                            &conn_backup) == 0 && conn_backup) {
             original_conn_cb = reinterpret_cast<AvdtConnCb>(conn_backup);
-            port::info("echo_conn_installed", 0, 0);
+            port::info("echo_conn_installed", use_mtk_raw_transport ? 2 : 1, 0);
         } else {
             port::info("echo_conn_hook_failed", 0, 0);
         }
@@ -385,8 +460,8 @@ bool install(const port::StackApi& stack) {
     sdp_forge_install(stack);
 
     g_installed.store(true, std::memory_order_release);
-    port::info("echo_installed", 1, 0);
-    return original_oplus_echo_cmd != nullptr;
+    port::info("echo_installed", transport_ready ? 1 : 0, use_mtk_raw_transport ? 2 : 1);
+    return transport_ready;
 }
 
 void start_sdp_forge() {
