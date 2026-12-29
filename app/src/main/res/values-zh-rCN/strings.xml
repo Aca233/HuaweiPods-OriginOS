@@ -297,7 +297,7 @@
     <string name="l2hc_hvs_runtime_standby">已就绪（待机）</string>
     <string name="l2hc_hvs_url_label">资源包下载链接（已默认预填，可改镜像）</string>
     <string name="l2hc_hvs_reset_default_url">恢复默认链接</string>
-    <string name="l2hc_hvs_import_zip">导入 ZIP / APK</string>
+    <string name="l2hc_hvs_import_zip">本地导入</string>
     <string name="l2hc_hvs_download_install">下载并安装</string>
     <string name="l2hc_hvs_remove">清除</string>
     <string name="l2hc_hvs_refresh">刷新</string>

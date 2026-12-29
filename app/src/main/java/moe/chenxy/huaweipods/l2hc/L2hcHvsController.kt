@@ -60,6 +60,8 @@ object L2hcHvsController {
     @Volatile private var targetRoute: HuaweiDeviceRoute = HuaweiDeviceRoute.UNSUPPORTED
     @Volatile private var targetL2hcActive = false
     @Volatile private var assetsReady = false
+    @Volatile private var lastLocalWriteElapsedMs: Long = -1L
+    @Volatile private var hvsDisabledIndependentSpatial = false
 
     private val playbackMonitorTask = object : Runnable {
         override fun run() {
@@ -92,6 +94,8 @@ object L2hcHvsController {
         L2hcNative.setHvsTargetAddr(null)
         targetDevice = null
         targetL2hcActive = false
+        lastLocalWriteElapsedMs = -1L
+        hvsDisabledIndependentSpatial = false
         hostContext = null
         mainHandler = null
     }
@@ -153,6 +157,24 @@ object L2hcHvsController {
     fun isHvsControlling(address: String?): Boolean =
         hvsEnabled && targetL2hcActive && isTargetAddress(address)
 
+    fun shouldIgnoreSmartAudioSpatialMode(
+        address: String?,
+        wasOurQuery: Boolean,
+        incomingMode: FreeClip2SpatialAudioMode,
+    ): Boolean {
+        if (!isTargetAddress(address)) return false
+        val elapsed = lastLocalWriteElapsedMs
+            .takeIf { it >= 0L }
+            ?.let { SystemClock.elapsedRealtime() - it }
+        return HvsActivationPolicy.shouldIgnoreSmartAudioSpatialMode(
+            hvsControlling = isHvsControlling(address),
+            hvsDisabledIndependentSpatial = hvsDisabledIndependentSpatial,
+            wasOurQuery = wasOurQuery,
+            incomingMode = incomingMode,
+            elapsedSinceLocalHvsWriteMs = elapsed,
+        )
+    }
+
     fun currentSpatialMode(): FreeClip2SpatialAudioMode =
         HvsActivationPolicy.fromHvsMode(hvsEnabled && L2hcNative.hvsActive(), hvsMode)
 
@@ -208,6 +230,8 @@ object L2hcHvsController {
         imuPolicy.onDisconnected()
         targetL2hcActive = false
         targetDevice = null
+        lastLocalWriteElapsedMs = -1L
+        hvsDisabledIndependentSpatial = false
         Log.i(TAG, "HVS target disconnected addr=$address")
     }
 
@@ -248,7 +272,11 @@ object L2hcHvsController {
         if (!HvsActivationPolicy.shouldRouteSpatialToHvs(route, name, l2hcActive, ready)) {
             return false
         }
-        applySpatialMode(context, device, route, mode, sendRfcomm = true, onDone = onDone)
+        val handled = applySpatialMode(context, device, route, mode, sendRfcomm = true)
+        if (!handled) {
+            return false
+        }
+        onDone(true)
         return true
     }
 
@@ -294,7 +322,7 @@ object L2hcHvsController {
             return
         }
         // Smart Audio 已自行通过 SPP 控制了耳机，这里只同步原生 HVS 渲染和 Hiecho 场景，避免争用通道。
-        applySpatialMode(context, device, route, mode, sendRfcomm = false) {}
+        applySpatialMode(context, device, route, mode, sendRfcomm = false)
     }
 
     fun reloadAssetsAndBroadcast(context: Context) {
@@ -342,8 +370,7 @@ object L2hcHvsController {
         route: HuaweiDeviceRoute,
         mode: FreeClip2SpatialAudioMode,
         sendRfcomm: Boolean,
-        onDone: (Boolean) -> Unit,
-    ) {
+    ): Boolean {
         val wasEnabled = hvsEnabled
         val hvsCode = HvsActivationPolicy.toHvsMode(mode)
         val enable = hvsCode != 0
@@ -365,17 +392,27 @@ object L2hcHvsController {
 
         if (enable && !L2hcNative.hvsActive()) {
             disableFailClosed(context, device, "enable_failed")
-            onDone(false)
-            return
+            return false
         }
 
         persistState()
         if (enable) {
+            val stopImu = hvsMode != 1 && imuPolicy.isFollowActiveOrPending()
+            if (stopImu) {
+                imuPolicy.onImuOff(expectAck = sendRfcomm)
+            }
+            if (sendRfcomm) {
+                hvsDisabledIndependentSpatial = true
+                lastLocalWriteElapsedMs = SystemClock.elapsedRealtime()
+            } else {
+                hvsDisabledIndependentSpatial = false
+            }
             L2hcBluetoothHook.syncHvsRateGuard(device, hold48k = true)
             sendHiechoScene(device.address, HIECHO_SCENE_SPATIAL)
             startPlaybackMonitor()
             if (sendRfcomm) {
-                val packet = HvsMbbPackets.independentSpatialOff() +
+                val packet = (if (stopImu) HvsMbbPackets.imuReport(false) else byteArrayOf()) +
+                    HvsMbbPackets.independentSpatialOff() +
                     HvsMbbPackets.spatialStatusSync(hvsMode)
                 sendRfcommPacket(context, device, route, packet, "hvs-enable-sync")
             }
@@ -384,6 +421,7 @@ object L2hcHvsController {
             }
         } else {
             stopPlaybackMonitor()
+            hvsDisabledIndependentSpatial = false
             val shouldStopImu = imuPolicy.isFollowActiveOrPending()
             imuPolicy.onImuOff(expectAck = shouldStopImu && sendRfcomm)
             if (wasEnabled) {
@@ -391,11 +429,10 @@ object L2hcHvsController {
                 sendHiechoScene(device.address, HIECHO_SCENE_DEFAULT)
             }
             if (sendRfcomm) {
-                val packet = if (shouldStopImu) {
-                    HvsMbbPackets.imuReport(false) + HvsMbbPackets.spatialStatusSync(0)
-                } else {
+                lastLocalWriteElapsedMs = SystemClock.elapsedRealtime()
+                val packet = (if (shouldStopImu) HvsMbbPackets.imuReport(false) else byteArrayOf()) +
+                    HvsMbbPackets.independentSpatialOff() +
                     HvsMbbPackets.spatialStatusSync(0)
-                }
                 sendRfcommPacket(context, device, route, packet, "hvs-disable-sync")
             }
         }
@@ -405,7 +442,7 @@ object L2hcHvsController {
             "HVS spatial applied mode=$mode enabled=$hvsEnabled hvsMode=$hvsMode " +
                 "room=$hvsRoomIndex rfcomm=$sendRfcomm fault=${L2hcNative.hvsFaultName()}",
         )
-        onDone(true)
+        return true
     }
 
     private fun disableFailClosed(context: Context?, device: BluetoothDevice?, reason: String) {

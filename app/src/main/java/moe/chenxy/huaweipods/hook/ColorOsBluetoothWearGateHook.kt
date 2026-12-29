@@ -12,6 +12,7 @@ import java.lang.reflect.Method
 import java.util.Locale
 import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import moe.chenxy.huaweipods.platform.RomFamily
 import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
 
@@ -43,6 +44,8 @@ object ColorOsBluetoothWearGateHook : HookContext() {
     private val MAC_REGEX = Regex("^[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}$")
 
     private val suppressedAddresses = ConcurrentHashMap.newKeySet<String>()
+    private val wearCheckHooked = AtomicBoolean(false)
+    private val admExtHooked = AtomicBoolean(false)
     @Volatile
     private var a2dpServiceRef: Any? = null
     @Volatile
@@ -57,15 +60,25 @@ object ColorOsBluetoothWearGateHook : HookContext() {
     override fun onHook() {
         if (!isColorOs) return
         hookServiceConstructors()
-        hookOplusWearCheck()
-        hookOplusActiveDeviceManagerExt()
+        tryInstallOplusHooks(appClassLoader, logMissing = false)
     }
 
     override fun onClose() {
         suppressedAddresses.clear()
+        wearCheckHooked.set(false)
+        admExtHooked.set(false)
         a2dpServiceRef = null
         headsetServiceRef = null
         adapterServiceRef = null
+    }
+
+    private fun tryInstallOplusHooks(classLoader: ClassLoader, logMissing: Boolean) {
+        if (!wearCheckHooked.get()) {
+            hookOplusWearCheck(classLoader, logMissing)
+        }
+        if (!admExtHooked.get()) {
+            hookOplusActiveDeviceManagerExt(classLoader, logMissing)
+        }
     }
 
     fun isActivationSuppressed(address: String?): Boolean {
@@ -162,7 +175,14 @@ object ColorOsBluetoothWearGateHook : HookContext() {
                 clazz.declaredConstructors.forEach { ctor ->
                     ctor.isAccessible = true
                     hookConstructorAfter(ctor) {
-                        instance?.let(store)
+                        val ref = instance ?: return@hookConstructorAfter
+                        store(ref)
+                        if (!isClosedForTest()) {
+                            tryInstallOplusHooks(
+                                ref.javaClass.classLoader ?: appClassLoader,
+                                logMissing = false,
+                            )
+                        }
                     }
                 }
             }.onFailure {
@@ -171,15 +191,16 @@ object ColorOsBluetoothWearGateHook : HookContext() {
         }
     }
 
-    private fun hookOplusWearCheck() {
+    private fun hookOplusWearCheck(classLoader: ClassLoader, logMissing: Boolean) {
         runCatching {
-            val wearCheckClass = findClass(WEAR_CHECK_CLASS)
+            val wearCheckClass = Class.forName(WEAR_CHECK_CLASS, false, classLoader)
             val methods = wearCheckClass.declaredMethods.filter { method ->
                 method.name == "setActiveCheck" &&
                     method.returnType == Boolean::class.javaPrimitiveType &&
                     method.parameterTypes.firstOrNull() == BluetoothDevice::class.java
             }
             check(methods.isNotEmpty()) { "OplusBluetoothWearCheck.setActiveCheck not found" }
+            if (!wearCheckHooked.compareAndSet(false, true)) return
             methods.forEach { method ->
                 method.isAccessible = true
                 hookBefore(method) {
@@ -192,20 +213,28 @@ object ColorOsBluetoothWearGateHook : HookContext() {
                 }
             }
             Log.i(TAG, "Hooked OplusBluetoothWearCheck.setActiveCheck count=${methods.size}")
-        }.onFailure {
-            Log.w(TAG, "OplusBluetoothWearCheck hook unavailable", it)
+        }.onFailure { error ->
+            wearCheckHooked.set(false)
+            if (logMissing || error !is ClassNotFoundException) {
+                Log.w(TAG, "OplusBluetoothWearCheck hook unavailable", error)
+            } else {
+                Log.d(TAG, "OplusBluetoothWearCheck not yet loaded in $classLoader; will retry")
+            }
         }
     }
 
-    private fun hookOplusActiveDeviceManagerExt() {
+    private fun hookOplusActiveDeviceManagerExt(classLoader: ClassLoader, logMissing: Boolean) {
         runCatching {
-            val admExtClass = findClass(ADM_EXT_CLASS)
+            val admExtClass = Class.forName(ADM_EXT_CLASS, false, classLoader)
             val targets = listOf("oplusSetA2dpActiveDevice", "oplusSetHfpActiveDevice")
-            var hookedCount = 0
-            targets.forEach { methodName ->
-                val method = runCatching {
+            val methods = targets.mapNotNull { methodName ->
+                runCatching {
                     admExtClass.getDeclaredMethod(methodName, BluetoothDevice::class.java)
-                }.getOrNull() ?: return@forEach
+                }.getOrNull()?.let { methodName to it }
+            }
+            check(methods.isNotEmpty()) { "OplusActiveDeviceManagerExtImpl target methods not found" }
+            if (!admExtHooked.compareAndSet(false, true)) return
+            methods.forEach { (methodName, method) ->
                 method.isAccessible = true
                 hookBefore(method) {
                     val device = args.firstOrNull() as? BluetoothDevice ?: return@hookBefore
@@ -215,11 +244,15 @@ object ColorOsBluetoothWearGateHook : HookContext() {
                         result = false
                     }
                 }
-                hookedCount++
             }
-            Log.i(TAG, "Hooked OplusActiveDeviceManagerExtImpl methods=$hookedCount")
-        }.onFailure {
-            Log.w(TAG, "OplusActiveDeviceManagerExtImpl hook unavailable", it)
+            Log.i(TAG, "Hooked OplusActiveDeviceManagerExtImpl methods=${methods.size}")
+        }.onFailure { error ->
+            admExtHooked.set(false)
+            if (logMissing || error !is ClassNotFoundException) {
+                Log.w(TAG, "OplusActiveDeviceManagerExtImpl hook unavailable", error)
+            } else {
+                Log.d(TAG, "OplusActiveDeviceManagerExtImpl not yet loaded in $classLoader; will retry")
+            }
         }
     }
 

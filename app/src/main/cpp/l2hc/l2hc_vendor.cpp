@@ -1,12 +1,14 @@
 // 作者：LostMyMind
 #include "l2hc_vendor.h"
 
+#include <android/log.h>
 #include <atomic>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "memfd_dlopen.h"
 #include "port_api.h"
 
 namespace l2hc {
@@ -62,10 +64,21 @@ bool sibling_path(char* out, size_t capacity) {
     return true;
 }
 
-void* open_library_locked(const char* path) {
-    void* handle = dlopen(path, RTLD_NOW);
+void* open_library_locked(const char* path, bool use_memfd) {
+    char err_buf[384] = {0};
+    void* handle = use_memfd
+        ? dlopen_external_via_memfd(path, "libl2hcV2.so", RTLD_NOW, err_buf, sizeof(err_buf))
+        : dlopen(path, RTLD_NOW);
     if (!handle) {
-        const char* error = dlerror();
+        if (use_memfd) {
+            __android_log_print(
+                ANDROID_LOG_WARN,
+                "HuaweiPods-L2HC",
+                "stage=vendor event=dlopen_failed path=%s err=%s",
+                path,
+                err_buf[0] ? err_buf : "?");
+        }
+        const char* error = use_memfd ? err_buf : dlerror();
         info("l2hc_vendor_dlopen", 0, error && error[0] ? 1 : 0);
         return nullptr;
     }
@@ -133,8 +146,8 @@ bool vendor_open() {
     }
     if (!lib) {
         int source = kVendorSourceNone;
-        // 1) 外置优先：/data/misc/bluetooth/libl2hcV2.so（严格校验通过才使用）
-        lib = open_library_locked(kExternalVendorPath);
+        // 1) 外置优先：/data/misc/bluetooth/libl2hcV2.so（memfd 加载以绕过 SELinux file:execute 限制）
+        lib = open_library_locked(kExternalVendorPath, true);
         if (lib) {
             source = kVendorSourceExternal;
         }
@@ -142,13 +155,13 @@ bool vendor_open() {
         if (!lib) {
             char sibling[512];
             if (sibling_path(sibling, sizeof(sibling))) {
-                lib = open_library_locked(sibling);
+                lib = open_library_locked(sibling, false);
                 if (lib) source = kVendorSourceBuiltin;
             }
         }
         // 3) 兼容旧系统/独立模块路径
         for (size_t i = 0; !lib && i < sizeof(kFallbackPaths) / sizeof(kFallbackPaths[0]); ++i) {
-            lib = open_library_locked(kFallbackPaths[i]);
+            lib = open_library_locked(kFallbackPaths[i], false);
             if (lib) source = kVendorSourceExternal;
         }
         if (!lib) {

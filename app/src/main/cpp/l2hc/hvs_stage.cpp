@@ -1,6 +1,7 @@
 // 作者：极昼D (Adapted for HuaweiPods-ColorOS, B1 external-only HVS assets)
 // 华为高清空间音频 HVS 1.5 薄封装实现。
 #include "hvs_stage.h"
+#include "memfd_dlopen.h"
 
 #include <android/log.h>
 #include <dlfcn.h>
@@ -204,15 +205,24 @@ bool validate_group_assets_locked(const char* dir) {
     return true;
 }
 
+void close_locked();
+bool load_library_path_locked(const char* path);
+
 bool probe_external_locked() {
     long lib_size = 0;
     if (access(kExternalLibPath, R_OK) != 0 || !file_size(kExternalLibPath, &lib_size) ||
         lib_size <= 0) {
+        if (!g_enabled.load(std::memory_order_acquire) && g_lib) close_locked();
         set_fault_locked(kFaultLibUnavailable);
         g_source.store(kSourceNone, std::memory_order_release);
         return false;
     }
     if (!validate_group_assets_locked(kExternalAssetDir)) {
+        if (!g_enabled.load(std::memory_order_acquire) && g_lib) close_locked();
+        g_source.store(kSourceNone, std::memory_order_release);
+        return false;
+    }
+    if (!g_lib && !load_library_path_locked(kExternalLibPath)) {
         g_source.store(kSourceNone, std::memory_order_release);
         return false;
     }
@@ -259,10 +269,11 @@ void close_locked() {
 }
 
 bool load_library_path_locked(const char* path) {
-    void* handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    char err_buf[384] = {0};
+    void* handle = dlopen_external_via_memfd(
+        path, "libaudio_hvs_1_5.so", RTLD_NOW | RTLD_LOCAL, err_buf, sizeof(err_buf));
     if (!handle) {
-        const char* err = dlerror();
-        HVS_LOGW("stage=hvs event=dlopen_failed path=%s err=%s", path, err ? err : "?");
+        HVS_LOGW("stage=hvs event=dlopen_failed path=%s err=%s", path, err_buf[0] ? err_buf : "?");
         set_fault_locked(kFaultLibUnavailable);
         return false;
     }
@@ -404,7 +415,7 @@ bool setup_state_locked() {
 // B1 外置资产：仅从 /data/misc/bluetooth/libaudio_hvs_1_5.so + /data/misc/bluetooth/hvs 加载。
 bool ensure_init_locked() {
     if (g_ready) return true;
-    if (g_lib || g_state || g_scratch || g_hrtf || g_reverb) close_locked();
+    if (g_state || g_scratch || g_hrtf || g_reverb) close_locked();
 
     HVS_LOGI("stage=hvs event=try_group group=external lib=%s assets=%s",
              kExternalLibPath, kExternalAssetDir);
@@ -414,7 +425,7 @@ bool ensure_init_locked() {
         close_locked();
         return false;
     }
-    if (!load_library_path_locked(kExternalLibPath)) {
+    if (!g_lib && !load_library_path_locked(kExternalLibPath)) {
         HVS_LOGW("stage=hvs event=group_lib_failed group=external");
         close_locked();
         return false;

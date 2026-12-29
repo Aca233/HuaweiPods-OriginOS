@@ -296,7 +296,7 @@
     <string name="l2hc_hvs_runtime_standby">Ready (standby)</string>
     <string name="l2hc_hvs_url_label">Resource pack HTTPS URL (default pre-filled)</string>
     <string name="l2hc_hvs_reset_default_url">Reset to default URL</string>
-    <string name="l2hc_hvs_import_zip">Import ZIP / APK</string>
+    <string name="l2hc_hvs_import_zip">Import local</string>
     <string name="l2hc_hvs_download_install">Download</string>
     <string name="l2hc_hvs_remove">Remove</string>
     <string name="l2hc_hvs_refresh">Refresh</string>

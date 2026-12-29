@@ -1353,8 +1353,10 @@ object HuaweiHfpController {
         )
         if (mode == null && resolvedEffect == null && equalizer == null) return
 
+        var wasOurQuery = false
         pendingSmartAudioAudioQuery?.let { pending ->
             if (address.equals(pending.request.address, ignoreCase = true)) {
+                wasOurQuery = true
                 pendingSmartAudioAudioQuery = null
                 mainHandler.removeCallbacks(smartAudioAudioQueryTimeoutRunnable)
             }
@@ -1378,7 +1380,16 @@ object HuaweiHfpController {
             }
         }
 
-        val externalMode = mode.takeIf { pending == null }
+        val rawExternalMode = mode.takeIf { pending == null }
+        val ignoreExternalMode = rawExternalMode != null &&
+            L2hcHvsController.shouldIgnoreSmartAudioSpatialMode(address, wasOurQuery, rawExternalMode)
+        if (ignoreExternalMode) {
+            Log.d(
+                TAG,
+                "Ignored Smart Audio spatial echo mode=$rawExternalMode wasOurQuery=$wasOurQuery device=$address",
+            )
+        }
+        val externalMode = rawExternalMode.takeUnless { ignoreExternalMode }
         if (externalMode != null) {
             context?.let { ctx ->
                 L2hcHvsController.syncFromSmartAudioState(ctx, activeDevice, sessionRoute, externalMode)
@@ -1393,8 +1404,18 @@ object HuaweiHfpController {
         val confirmed = synchronized(sessionStateLock) {
             freeClip2AudioStateTracker.acceptExternalConfirmation(update)
         } ?: return
+        val effectiveConfirmed = if (
+            L2hcHvsController.isHvsControlling(address) && externalMode == null
+        ) {
+            confirmed.copy(
+                mode = L2hcHvsController.currentSpatialMode(),
+                scene = L2hcHvsController.currentSpatialScene(),
+            )
+        } else {
+            confirmed
+        }
         mainHandler.removeCallbacks(freeClip2AudioConfirmationRunnable)
-        sendFreeClip2AudioState(confirmed)
+        sendFreeClip2AudioState(effectiveConfirmed)
         Log.i(
             TAG,
             "FreeClip 2 official state confirmed mode=$mode effect=$resolvedEffect " +
