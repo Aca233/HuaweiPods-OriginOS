@@ -28,6 +28,8 @@ import moe.chenxy.huaweipods.config.LowLatencyPrefs
 import moe.chenxy.huaweipods.hook.ColorOsAudioRoutePolicyTracker
 import moe.chenxy.huaweipods.hook.ColorOsBluetoothWearGateHook
 import moe.chenxy.huaweipods.hook.ColorOsSystemBatteryBridge
+import moe.chenxy.huaweipods.hook.OriginOsBluetoothWearGateHook
+import moe.chenxy.huaweipods.hook.OriginOsSystemBatteryBridge
 import moe.chenxy.huaweipods.hook.AudioRouteDecision
 import moe.chenxy.huaweipods.hook.AudioRouteGateInput
 import moe.chenxy.huaweipods.hook.Log
@@ -188,11 +190,15 @@ object HuaweiHfpController {
     private val lowLatencyAutoApplyRunnable = Runnable {
         applyAutoLowLatency()
     }
-    private val isColorOs: Boolean by lazy {
-        RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND) == RomFamily.COLOR_OS
+    private val romFamily: RomFamily by lazy {
+        RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND)
     }
+    private val isColorOs: Boolean get() = romFamily == RomFamily.COLOR_OS
+    private val isOriginOs: Boolean get() = romFamily == RomFamily.ORIGIN_OS
+    private val supportsRomWearAndBattery: Boolean
+        get() = RomIntegrationPolicy.supportsWearRouteControl(romFamily)
     private val backgroundBatteryRefreshIntervalMs: Long
-        get() = if (isColorOs) {
+        get() = if (supportsRomWearAndBattery) {
             COLOR_OS_BACKGROUND_BATTERY_REFRESH_INTERVAL_MS
         } else {
             BACKGROUND_BATTERY_REFRESH_INTERVAL_MS
@@ -206,16 +212,16 @@ object HuaweiHfpController {
                     if (device != null) {
                         requestPrivateBattery()
                         updateWearAndLockPolling()
-                        if (isColorOs && live2B25Confirmed && wearDetectionEnabled == true) {
+                        if (supportsRomWearAndBattery && live2B25Confirmed && wearDetectionEnabled == true) {
                             requestLiveInEarStatus()
                         }
-                        if (isColorOs && HuaweiDualDeviceController.supportsConnectionLock(sessionRoute)) {
+                        if (supportsRomWearAndBattery && HuaweiDualDeviceController.supportsConnectionLock(sessionRoute)) {
                             requestConnectionLockState()
                         }
                     }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
-                    if (isColorOs && !shouldKeepWearPollAlive()) {
+                    if (supportsRomWearAndBattery && !shouldKeepWearPollAlive()) {
                         stopWearAndLockPolling()
                     }
                 }
@@ -224,7 +230,7 @@ object HuaweiHfpController {
     }
     private val wearAndLockPollRunnable = object : Runnable {
         override fun run() {
-            if (!wearPollActive || !isColorOs || device == null) {
+            if (!wearPollActive || !supportsRomWearAndBattery || device == null) {
                 stopWearAndLockPolling()
                 return
             }
@@ -270,6 +276,7 @@ object HuaweiHfpController {
         cancelPendingSmartAudioAudioQuery()
         cancelAutoLowLatency()
         ColorOsBluetoothWearGateHook.clearDevice(device?.address)
+        OriginOsBluetoothWearGateHook.clearDevice(device?.address)
         synchronized(sessionStateLock) {
             sessionGeneration++
             lowLatencyWritePolicy.resetSession()
@@ -406,7 +413,7 @@ object HuaweiHfpController {
                         sendConnected(force = true)
                         currentBattery?.let { sendBattery(it, cached = currentBatteryIsCached) }
                         // 我的设备 / 模块界面打开时读取耳机实时电量，而不只是重发缓存（受 10 秒限流）。
-                        if (isColorOs) requestPrivateBattery()
+                        if (supportsRomWearAndBattery) requestPrivateBattery()
                         if (receivedIntent.getBooleanExtra(
                                 HuaweiPodsAction.EXTRA_RESTORE_NOTIFICATION,
                                 false,
@@ -633,14 +640,14 @@ object HuaweiHfpController {
         if (route == HuaweiDeviceRoute.HUAWEI_FREEBUDS6I) {
             requestHuaweiEqualizerState(force = true)
         }
-        if (isColorOs && HuaweiWearDetectionController.supports(route)) {
+        if (supportsRomWearAndBattery && HuaweiWearDetectionController.supports(route)) {
             if (HuaweiWearDetectionController.supportsDefaultLiveInEarPolling(route)) {
                 live2B25Confirmed = true
             }
             requestWearDetectionState()
             requestLiveInEarStatus()
         }
-        if (isColorOs && HuaweiDualDeviceController.supportsConnectionLock(route)) {
+        if (supportsRomWearAndBattery && HuaweiDualDeviceController.supportsConnectionLock(route)) {
             requestConnectionLockState()
         }
         updateWearAndLockPolling()
@@ -665,7 +672,9 @@ object HuaweiHfpController {
             stopBackgroundBatteryRefresh()
             stopWearAndLockPolling()
             ColorOsBluetoothWearGateHook.clearDevice(device.address)
+            OriginOsBluetoothWearGateHook.clearDevice(device.address)
             ColorOsSystemBatteryBridge.clear(context, device)
+            OriginOsSystemBatteryBridge.clear(context, device)
             MiuiStrongToastUtil.cancelPodsNotificationByMiuiBt(context, device)
             sendAppBroadcast(HuaweiPodsAction.ACTION_PODS_DISCONNECTED) {
                 putExtra("address", device.address)
@@ -2510,7 +2519,7 @@ object HuaweiHfpController {
         val currentRoute = sessionRoute
         val needsWearPoll = live2B25Confirmed && wearDetectionEnabled == true
         val needsLockPoll = HuaweiDualDeviceController.supportsConnectionLock(currentRoute)
-        val shouldPoll = isColorOs && device != null && (needsWearPoll || needsLockPoll) && shouldKeepWearPollAlive()
+        val shouldPoll = supportsRomWearAndBattery && device != null && (needsWearPoll || needsLockPoll) && shouldKeepWearPollAlive()
         if (!shouldPoll) {
             stopWearAndLockPolling()
             return
@@ -2667,12 +2676,19 @@ object HuaweiHfpController {
         )
     }
 
+    private fun resolveLocalBluetoothMac(currentContext: Context): String? =
+        if (isOriginOs) {
+            OriginOsBluetoothWearGateHook.resolveLocalBluetoothAddress(currentContext)
+        } else {
+            ColorOsBluetoothWearGateHook.resolveLocalBluetoothAddress(currentContext)
+        }
+
     private fun updateConnectionLockState(
         lockState: HuaweiConnectionLockState,
         broadcastAlways: Boolean,
     ) {
         val currentContext = context ?: return
-        val localMac = ColorOsBluetoothWearGateHook.resolveLocalBluetoothAddress(currentContext)
+        val localMac = resolveLocalBluetoothMac(currentContext)
         val localName = runCatching {
             currentContext.getSystemService(BluetoothManager::class.java)?.adapter?.name
         }.getOrNull()
@@ -2699,7 +2715,7 @@ object HuaweiHfpController {
 
     private fun sendDualDeviceState(writeSuccess: Boolean?, lockConfirmed: Boolean) {
         val currentContext = context ?: return
-        val localMac = ColorOsBluetoothWearGateHook.resolveLocalBluetoothAddress(currentContext)
+        val localMac = resolveLocalBluetoothMac(currentContext)
         val localName = runCatching {
             currentContext.getSystemService(BluetoothManager::class.java)?.adapter?.name
         }.getOrNull()
@@ -2728,7 +2744,7 @@ object HuaweiHfpController {
     }
 
     private fun applyColorOsAudioRoutePolicy() {
-        if (!isColorOs) return
+        if (!supportsRomWearAndBattery) return
         val currentContext = context ?: return
         val currentDevice = device ?: return
         val action = WearRemoveMediaAction.fromPrefValue(ConfigManager.wearRemoveMediaAction())
@@ -2745,22 +2761,45 @@ object HuaweiHfpController {
         if (transition.decisionChanged) {
             when (transition.decision) {
                 AudioRouteDecision.ROUTE_TO_PHONE_SEAMLESS ->
-                    ColorOsBluetoothWearGateHook.suppressAudioRoute(
-                        currentContext,
-                        currentDevice,
-                        suppressNoisyIntent = true,
-                    )
+                    if (isOriginOs) {
+                        OriginOsBluetoothWearGateHook.suppressAudioRoute(
+                            currentContext,
+                            currentDevice,
+                            suppressNoisyIntent = true,
+                        )
+                    } else {
+                        ColorOsBluetoothWearGateHook.suppressAudioRoute(
+                            currentContext,
+                            currentDevice,
+                            suppressNoisyIntent = true,
+                        )
+                    }
                 AudioRouteDecision.ROUTE_TO_PHONE_AND_PAUSE ->
-                    ColorOsBluetoothWearGateHook.suppressAudioRoute(
-                        currentContext,
-                        currentDevice,
-                        suppressNoisyIntent = false,
-                    )
+                    if (isOriginOs) {
+                        OriginOsBluetoothWearGateHook.suppressAudioRoute(
+                            currentContext,
+                            currentDevice,
+                            suppressNoisyIntent = false,
+                        )
+                    } else {
+                        ColorOsBluetoothWearGateHook.suppressAudioRoute(
+                            currentContext,
+                            currentDevice,
+                            suppressNoisyIntent = false,
+                        )
+                    }
                 AudioRouteDecision.ROUTE_TO_EARBUDS ->
-                    ColorOsBluetoothWearGateHook.restoreAudioRoute(
-                        currentContext,
-                        currentDevice,
-                    )
+                    if (isOriginOs) {
+                        OriginOsBluetoothWearGateHook.restoreAudioRoute(
+                            currentContext,
+                            currentDevice,
+                        )
+                    } else {
+                        ColorOsBluetoothWearGateHook.restoreAudioRoute(
+                            currentContext,
+                            currentDevice,
+                        )
+                    }
             }
         }
         val requestedGeneration = sessionGeneration
@@ -3131,7 +3170,7 @@ object HuaweiHfpController {
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_SMART_AUDIO_FREECLIP2_STATE)
         }, Context.RECEIVER_EXPORTED)
         receiverRegistered = true
-        if (isColorOs && !screenStateReceiverRegistered) {
+        if (supportsRomWearAndBattery && !screenStateReceiverRegistered) {
             runCatching {
                 ctx.registerReceiver(
                     screenStateReceiver,
@@ -3181,6 +3220,7 @@ object HuaweiHfpController {
             val currentDevice = device
             if (currentContext != null && currentDevice != null) {
                 ColorOsSystemBatteryBridge.publish(currentContext, currentDevice, battery, currentInEar)
+                OriginOsSystemBatteryBridge.publish(currentContext, currentDevice, battery, currentInEar)
             }
         }
         val knownAncMode = currentAnc.mode.takeIf { it.isKnown() }
@@ -3261,6 +3301,7 @@ object HuaweiHfpController {
         val currentDevice = device ?: return
         val battery = currentBattery?.takeUnless { currentBatteryIsCached } ?: return
         ColorOsSystemBatteryBridge.publish(currentContext, currentDevice, battery, status.inEar)
+        OriginOsSystemBatteryBridge.publish(currentContext, currentDevice, battery, status.inEar)
         sendExternalBroadcast(HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED) {
             putExtra("status", battery)
             putBatteryExtras(battery)
@@ -3421,25 +3462,52 @@ object HuaweiHfpController {
         val currentDevice = device
         val canonicalAction = HuaweiPodsAction.canonical(action)
         val targets = buildList {
-            add("com.heytap.mydevices")
-            add("com.oplus.wirelesssettings")
-            // 两个进程都独立持有电量仓库；只向它们投递受限状态，不扩展控制广播权限。
-            if (canonicalAction in setOf(
-                    HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
-                    HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
-                )
-            ) {
-                add("com.android.settings")
-            }
-            if (canonicalAction in setOf(
-                    HuaweiPodsAction.ACTION_PODS_CONNECTED,
-                    HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
-                    HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
-                    HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,
-                    HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED,
-                )
-            ) {
-                add("com.android.systemui")
+            if (isOriginOs) {
+                if (canonicalAction in setOf(
+                        HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+                        HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
+                    )
+                ) {
+                    add(RomIntegrationPolicy.SETTINGS_PACKAGE)
+                }
+                if (canonicalAction in setOf(
+                        HuaweiPodsAction.ACTION_PODS_CONNECTED,
+                        HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+                        HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
+                        HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,
+                        HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED,
+                    )
+                ) {
+                    add(RomIntegrationPolicy.VIVO_SYSTEMUI_PLUGIN_PACKAGE)
+                }
+                if (canonicalAction in setOf(
+                        HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,
+                        HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED,
+                    )
+                ) {
+                    add(RomIntegrationPolicy.BLUETOOTH_PACKAGE)
+                }
+            } else {
+                add("com.heytap.mydevices")
+                add("com.oplus.wirelesssettings")
+                // 两个进程都独立持有电量仓库；只向它们投递受限状态，不扩展控制广播权限。
+                if (canonicalAction in setOf(
+                        HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+                        HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
+                    )
+                ) {
+                    add("com.android.settings")
+                }
+                if (canonicalAction in setOf(
+                        HuaweiPodsAction.ACTION_PODS_CONNECTED,
+                        HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+                        HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
+                        HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,
+                        HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED,
+                    )
+                ) {
+                    add("com.android.systemui")
+                }
             }
         }
         targets.forEach { targetPackage ->

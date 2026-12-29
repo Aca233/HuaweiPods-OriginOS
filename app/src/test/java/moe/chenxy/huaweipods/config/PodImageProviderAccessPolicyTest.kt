@@ -10,6 +10,8 @@ class PodImageProviderAccessPolicyTest {
         listOf(
             "io.github.artifical0.huaweipods.coloros",
             "com.android.bluetooth",
+            "com.vivo.systemuiplugin",
+            "com.android.settings",
             "com.heytap.accessory",
             "com.heytap.mydevices",
         ).forEach { assertTrue(it, PodImageProviderAccessPolicy.mayOpenImage(it)) }
@@ -51,6 +53,8 @@ class PodImageProviderAccessPolicyTest {
         listOf(
             "com.android.launcher",
             "com.android.systemui",
+            "com.vivo.systemuiplugin",
+            "com.android.settings",
             "com.coloros.assistantscreen",
             "com.oplus.pantanal.ums",
             "com.oplus.cardservice",

@@ -96,6 +96,7 @@ import moe.chenxy.huaweipods.R
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import moe.chenxy.huaweipods.platform.RomFamily
 import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -806,17 +807,26 @@ private fun EnvironmentDetails(
 ) {
     var refreshVersion by remember { mutableIntStateOf(0) }
     val serviceConnected = xposedService != null
+    val romFamily = remember {
+        RomIntegrationPolicy.detect(
+            manufacturer = android.os.Build.MANUFACTURER,
+            brand = android.os.Build.BRAND,
+        )
+    }
     val coreScopesReady = remember(xposedService, refreshVersion) {
         runCatching {
-            val family = RomIntegrationPolicy.detect(
-                manufacturer = android.os.Build.MANUFACTURER,
-                brand = android.os.Build.BRAND,
-            )
             xposedService?.scope?.containsAll(
-                RomIntegrationPolicy.requiredCoreScopes(family),
+                RomIntegrationPolicy.requiredCoreScopes(romFamily),
             ) == true
         }
             .getOrDefault(false)
+    }
+    val originOsRecommendedReady = remember(xposedService, refreshVersion) {
+        romFamily == RomFamily.ORIGIN_OS && runCatching {
+            xposedService?.scope?.containsAll(
+                RomIntegrationPolicy.recommendedScopes(RomFamily.ORIGIN_OS),
+            ) == true
+        }.getOrDefault(false)
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -835,6 +845,25 @@ private fun EnvironmentDetails(
                 accent = accent,
                 successColor = successColor,
                 motionEnabled = motionEnabled,
+            )
+            if (romFamily == RomFamily.ORIGIN_OS) {
+                SetupDivider()
+                SetupStatusRow(
+                    title = stringResource(R.string.originos_onboarding_recommended_scopes),
+                    ready = originOsRecommendedReady,
+                    accent = accent,
+                    successColor = successColor,
+                    motionEnabled = motionEnabled,
+                )
+            }
+        }
+        if (romFamily == RomFamily.ORIGIN_OS) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.originos_onboarding_scopes_hint),
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.64f),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
             )
         }
         Spacer(Modifier.height(4.dp))

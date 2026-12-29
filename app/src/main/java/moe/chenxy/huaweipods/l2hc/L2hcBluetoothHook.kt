@@ -22,6 +22,49 @@ import moe.chenxy.huaweipods.hook.Log
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.addHuaweiPodsAction
 
+internal fun resolveA2dpServiceFromClasses(
+    a2dpClass: Class<*>?,
+    adapterClass: Class<*>?,
+): Any? {
+    a2dpClass?.let { cls ->
+        runCatching {
+            val method = runCatching { cls.getMethod("getA2dpService") }
+                .recoverCatching { cls.getDeclaredMethod("getA2dpService") }
+                .getOrThrow()
+            method.isAccessible = true
+            method.invoke(null)
+        }.getOrNull()?.let { return it }
+    }
+    val adapter = adapterClass?.let { resolveAdapterServiceInstance(it) } ?: return null
+    val raw = runCatching {
+        val method = runCatching { adapterClass.getMethod("getA2dpService") }
+            .recoverCatching { adapterClass.getDeclaredMethod("getA2dpService") }
+            .getOrThrow()
+        method.isAccessible = true
+        method.invoke(adapter)
+    }.getOrNull() ?: return null
+    return when (raw) {
+        is java.util.Optional<*> -> raw.orElse(null)
+        else -> raw
+    }
+}
+
+internal fun resolveAdapterServiceInstance(adapterClass: Class<*>): Any? {
+    for (methodName in listOf("getAdapterService", "deprecatedGetAdapterService")) {
+        val instance = runCatching {
+            val method = runCatching { adapterClass.getMethod(methodName) }
+                .recoverCatching { adapterClass.getDeclaredMethod(methodName) }
+                .getOrThrow()
+            method.isAccessible = true
+            method.invoke(null)
+        }.getOrNull()
+        if (instance != null) return instance
+    }
+    return runCatching {
+        adapterClass.getDeclaredField("sAdapterService").apply { isAccessible = true }.get(null)
+    }.getOrNull()
+}
+
 @SuppressLint("MissingPermission")
 object L2hcBluetoothHook : HookContext() {
     private const val TAG = "HuaweiPods-L2HC"
@@ -527,14 +570,10 @@ object L2hcBluetoothHook : HookContext() {
 
     private fun a2dpService(): Any {
         cachedA2dpService?.let { return it }
-        val adapterClass = findClass("com.android.bluetooth.btservice.AdapterService")
-        val adapter = adapterClass.getMethod("deprecatedGetAdapterService").invoke(null)
-        val raw = adapterClass.getMethod("getA2dpService").invoke(adapter)
-        val service = when (raw) {
-            is java.util.Optional<*> -> raw.orElseThrow()
-            null -> throw IllegalStateException("AdapterService.getA2dpService() returned null")
-            else -> raw
-        }
+        val a2dpClass = runCatching { findClass("com.android.bluetooth.a2dp.A2dpService") }.getOrNull()
+        val adapterClass = runCatching { findClass("com.android.bluetooth.btservice.AdapterService") }.getOrNull()
+        val service = resolveA2dpServiceFromClasses(a2dpClass, adapterClass)
+            ?: throw IllegalStateException("Unable to resolve A2dpService via A2dpService/AdapterService")
         cachedA2dpService = service
         return service
     }

@@ -14,6 +14,7 @@
     <queries>
         <package android:name="com.android.bluetooth" />
         <package android:name="com.android.settings" />
+        <package android:name="com.vivo.systemuiplugin" />
         <package android:name="com.huawei.smartaudio" />
         <package android:name="com.heytap.accessory" />
         <package android:name="com.heytap.mydevices" />

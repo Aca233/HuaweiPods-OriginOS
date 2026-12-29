@@ -68,6 +68,9 @@ fun SettingsPage(
     onOpenColorOsLiveAlertSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val romFamily = RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND)
+    val isOriginOs = romFamily == RomFamily.ORIGIN_OS
+    val isColorOs = romFamily == RomFamily.COLOR_OS
     val languageOptions = listOf(
         stringResource(R.string.language_system),
         stringResource(R.string.language_chinese),
@@ -169,8 +172,12 @@ fun SettingsPage(
 
         section(R.string.settings_notifications) {
             SwitchPreference(
-                title = stringResource(R.string.persistent_notification),
-                summary = stringResource(R.string.persistent_notification_summary),
+                title = stringResource(
+                    if (isOriginOs) R.string.originos_atomic_island_title else R.string.persistent_notification,
+                ),
+                summary = stringResource(
+                    if (isOriginOs) R.string.originos_atomic_island_summary else R.string.persistent_notification_summary,
+                ),
                 checked = persistentNotificationEnabled.value,
                 onCheckedChange = onPersistentNotificationEnabledChange,
             )
@@ -196,11 +203,7 @@ fun SettingsPage(
         }
 
         section(R.string.settings_controls) {
-            if (
-                Build.VERSION.SDK_INT >= 36 &&
-                RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND) ==
-                RomFamily.COLOR_OS
-            ) {
+            if (Build.VERSION.SDK_INT >= 36 && isColorOs) {
                 BasicComponent(
                     title = stringResource(R.string.coloros_live_alert_settings),
                     summary = stringResource(R.string.coloros_live_alert_settings_summary),
@@ -220,11 +223,13 @@ fun SettingsPage(
             }
             SwitchPreference(
                 title = stringResource(R.string.bottom_popup),
-                summary = stringResource(R.string.bottom_popup_summary),
+                summary = stringResource(
+                    if (isOriginOs) R.string.originos_bottom_popup_summary else R.string.bottom_popup_summary,
+                ),
                 checked = bottomPopupEnabled.value,
                 onCheckedChange = onBottomPopupEnabledChange,
             )
-            if (RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND) == RomFamily.COLOR_OS) {
+            if (RomIntegrationPolicy.supportsWearRouteControl(romFamily)) {
                 OverlayDropdownPreference(
                     title = stringResource(R.string.wear_remove_media_action),
                     summary = stringResource(R.string.wear_remove_media_action_summary),

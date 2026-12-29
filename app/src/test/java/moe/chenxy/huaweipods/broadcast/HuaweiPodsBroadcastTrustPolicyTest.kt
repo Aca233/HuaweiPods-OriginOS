@@ -507,4 +507,26 @@ class HuaweiPodsBroadcastTrustPolicyTest {
         assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(statusChanged, HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP))
         assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(statusChanged, null))
     }
+
+    @Test
+    fun `OriginOS SystemUIPlugin is trusted only for volume detail ANC and spatial controls`() {
+        val plugin = HuaweiPodsBroadcastTrustPolicy.PACKAGE_VIVO_SYSTEMUI_PLUGIN
+        listOf(
+            HuaweiPodsAction.ACTION_ANC_SELECT,
+            HuaweiPodsAction.ACTION_HUAWEI_ANC_REFRESH,
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_SET,
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH,
+        ).forEach { action ->
+            assertTrue(action, HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action, plugin))
+        }
+        listOf(
+            HuaweiPodsAction.ACTION_HUAWEI_DUAL_DEVICE_LOCK_SET,
+            HuaweiPodsAction.ACTION_SHARED_CONTROL_REQUEST,
+            HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD,
+            HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+            HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,
+        ).forEach { action ->
+            assertFalse(action, HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action, plugin))
+        }
+    }
 }

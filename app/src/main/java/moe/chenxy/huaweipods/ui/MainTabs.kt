@@ -504,7 +504,17 @@ private fun restartScopeOptionsForCurrentRom(): List<RestartScope> =
             RestartScope("com.heytap.mydevices", R.string.restart_scope_my_devices),
             RestartScope("com.heytap.accessory", R.string.restart_scope_quick_connect),
             RestartScope("com.oplus.wirelesssettings", R.string.restart_scope_wireless_settings),
-    RestartScope("com.android.settings", R.string.restart_scope_android_settings),
+            RestartScope("com.android.settings", R.string.restart_scope_android_settings),
+        )
+        RomFamily.ORIGIN_OS -> listOf(
+            RestartScope(
+                RomIntegrationPolicy.VIVO_SYSTEMUI_PLUGIN_PACKAGE,
+                R.string.restart_scope_vivo_systemui_plugin,
+            ),
+            RestartScope(
+                RomIntegrationPolicy.SETTINGS_PACKAGE,
+                R.string.restart_scope_android_settings,
+            ),
         )
         RomFamily.GENERIC_ANDROID -> emptyList()
     }

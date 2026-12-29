@@ -1,12 +1,15 @@
 package moe.chenxy.huaweipods.config
 
 import android.content.SharedPreferences
+import android.os.Build
 import android.util.Log
 import io.github.libxposed.service.XposedService
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import moe.chenxy.huaweipods.l2hc.L2hcConstants
+import moe.chenxy.huaweipods.platform.RomFamily
+import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
 
 @Serializable
 data class AppConfig(
@@ -265,6 +268,18 @@ object ConfigManager {
     }
 
     private fun readConfig(prefs: SharedPreferences, source: String): AppConfig {
+        val family = RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND)
+        return readConfigForRom(prefs, source, family)
+    }
+
+    internal fun defaultConfigForRom(family: RomFamily): AppConfig =
+        AppConfig(l2hcEnabled = RomIntegrationPolicy.defaultL2hcEnabled(family))
+
+    internal fun readConfigForRom(
+        prefs: SharedPreferences,
+        source: String,
+        family: RomFamily,
+    ): AppConfig {
         val directLogLevel = prefs.getInt(PREF_KEY_LOG_LEVEL, Int.MIN_VALUE)
         val directPersistentNotificationEnabled = prefs.booleanOrNull(
             PREF_KEY_PERSISTENT_NOTIFICATION_ENABLED,
@@ -285,7 +300,7 @@ object ConfigManager {
         logPrefsSnapshot(source, prefs, raw)
         val config = raw?.let {
             runCatching { json.decodeFromString(AppConfig.serializer(), it) }.getOrNull()
-        } ?: AppConfig()
+        } ?: defaultConfigForRom(family)
         return config.copy(
             logLevel = directLogLevel.takeIf { it != Int.MIN_VALUE } ?: config.logLevel,
             persistentNotificationEnabled = directPersistentNotificationEnabled
@@ -357,11 +372,13 @@ object ConfigManager {
 
     private fun logPrefsSnapshot(source: String, prefs: SharedPreferences, rawConfig: String?) {
         val all = runCatching { prefs.all }.getOrElse { error -> mapOf("<getAllError>" to error.message) }
-        Log.d(
-            TAG,
-            "$source prefs snapshot class=${prefs.javaClass.name} keys=${all.keys.sorted()} " +
-                "$PREF_KEY_CONFIG_JSON=$rawConfig all=$all"
-        )
+        runCatching {
+            Log.d(
+                TAG,
+                "$source prefs snapshot class=${prefs.javaClass.name} keys=${all.keys.sorted()} " +
+                    "$PREF_KEY_CONFIG_JSON=$rawConfig all=$all",
+            )
+        }
     }
 
     private fun changedFields(oldConfig: AppConfig, newConfig: AppConfig): List<String> {

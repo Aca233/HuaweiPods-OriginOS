@@ -132,11 +132,21 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
             val cardClass = findClass(
                 "com.huawei.audiodevicekit.eqadjust.widget.EqAdjustCardView",
             )
-            val method = cardClass.methods.first { candidate ->
+            // v2.0.8.343 renamed g3 -> m3; resolve safely by name first, then unique (int, List) signature.
+            val method = cardClass.declaredMethods.firstOrNull { candidate ->
                 candidate.name == "g3" && candidate.parameterTypes.contentEquals(
                     arrayOf(Int::class.javaPrimitiveType, List::class.java),
                 )
-            }.apply { isAccessible = true }
+            } ?: cardClass.declaredMethods.singleOrNull { candidate ->
+                candidate.parameterTypes.contentEquals(
+                    arrayOf(Int::class.javaPrimitiveType, List::class.java),
+                )
+            }
+            if (method == null) {
+                Log.i(TAG, "Official EQ observer signature not found on this Smart Audio version; skipped")
+                return@runCatching
+            }
+            method.isAccessible = true
             hookAfter(method) {
                 val officialValue = args.firstOrNull() as? Int ?: return@hookAfter
                 val equalizer = parseOfficialEqualizerState(
@@ -419,39 +429,46 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
      */
     private fun queryOfficialAudioState(address: String): Boolean {
         if (!address.equals(currentDeviceAddress(), ignoreCase = true)) return false
-        val spatialApiClass = findClass("kl.a")
-        val spatialApi = spatialApiClass.declaredMethods.first { method ->
-            method.name == "o" && method.parameterTypes.isEmpty()
-        }.apply { isAccessible = true }.invoke(null) ?: return false
-        spatialApiClass.declaredMethods.first { method ->
+        val spatialApiClass = runCatching { findClass("kl.a") }.getOrNull() ?: return false
+        val getter = spatialApiClass.declaredMethods.firstOrNull { method ->
+            method.name == "o" && method.parameterTypes.isEmpty() &&
+                spatialApiClass.isAssignableFrom(method.returnType)
+        } ?: return false
+        val queryMethod = spatialApiClass.declaredMethods.firstOrNull { method ->
             method.name == "n" && method.parameterTypes.contentEquals(arrayOf(String::class.java))
-        }.apply { isAccessible = true }.invoke(spatialApi, address)
+        } ?: return false
+        val spatialApi = getter.apply { isAccessible = true }.invoke(null) ?: return false
+        queryMethod.apply { isAccessible = true }.invoke(spatialApi, address)
 
         val service = resolveEqService() ?: return true
-        service.javaClass.methods.first { method ->
+        val getEq = service.javaClass.methods.firstOrNull { method ->
             method.name == "getEqAdjust" && method.parameterTypes.contentEquals(
                 arrayOf(String::class.java, Boolean::class.javaPrimitiveType),
             )
-        }.apply { isAccessible = true }.invoke(service, address, false)
+        } ?: return true
+        getEq.apply { isAccessible = true }.invoke(service, address, false)
         Log.i(TAG, "Official FreeClip 2 spatial/EQ query dispatched")
         return true
     }
 
     private fun resolveEqService(): Any? {
         eqService?.let { return it }
-        val serviceClass = findClass(
-            "com.huawei.audiodevicekit.drouter.core.eqadjust.EqAdjustService",
-        )
-        val helperClass = findClass("ta.a")
-        val service = helperClass.declaredMethods.first { method ->
+        val serviceClass = runCatching {
+            findClass("com.huawei.audiodevicekit.drouter.core.eqadjust.EqAdjustService")
+        }.getOrNull() ?: return null
+        val helperClass = runCatching { findClass("ta.a") }.getOrNull() ?: return null
+        val resolveMethod = helperClass.declaredMethods.firstOrNull { method ->
             method.name == "a" && method.parameterTypes.contentEquals(
                 arrayOf(Class::class.java, String::class.java),
             )
-        }.apply { isAccessible = true }.invoke(null, serviceClass, "/eqadjust/service/EqAdjustApi")
+        } ?: return null
+        val service = resolveMethod.apply { isAccessible = true }
+            .invoke(null, serviceClass, "/eqadjust/service/EqAdjustApi")
+            ?.takeIf { serviceClass.isInstance(it) }
             ?: return null
-        val listenerClass = findClass(
-            "com.huawei.audiodevicekit.drouter.core.eqadjust.EqAdjustService\$IEqGetAdjustListener",
-        )
+        val listenerClass = runCatching {
+            findClass("com.huawei.audiodevicekit.drouter.core.eqadjust.EqAdjustService\$IEqGetAdjustListener")
+        }.getOrNull() ?: return null
         val listener = Proxy.newProxyInstance(
             listenerClass.classLoader,
             arrayOf(listenerClass),
@@ -535,16 +552,24 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
             Log.w(TAG, "FreeClip 2 spatial target is not Smart Audio current device")
             return BridgeResult(false)
         }
-        val apiClass = findClass("kl.a")
-        val modeClass = findClass("kl.b\$d")
-        val api = apiClass.declaredMethods.first { method ->
-            method.name == "o" && method.parameterTypes.isEmpty()
-        }.apply { isAccessible = true }.invoke(null) ?: return BridgeResult(false)
-        val officialMode = modeClass.declaredMethods.first { method ->
+        val apiClass = runCatching { findClass("kl.a") }.getOrNull() ?: return BridgeResult(false)
+        val modeClass = runCatching { findClass("kl.b\$d") }.getOrNull() ?: return BridgeResult(false)
+        val apiGetter = apiClass.declaredMethods.firstOrNull { method ->
+            method.name == "o" && method.parameterTypes.isEmpty() &&
+                apiClass.isAssignableFrom(method.returnType)
+        } ?: return BridgeResult(false)
+        val modeFactory = modeClass.declaredMethods.firstOrNull { method ->
             method.name == "j" && method.parameterTypes.contentEquals(
                 arrayOf(Int::class.javaPrimitiveType),
             )
-        }.apply { isAccessible = true }.invoke(
+        } ?: return BridgeResult(false)
+        val writeMethod = apiClass.declaredMethods.firstOrNull { method ->
+            method.name == "O" && method.parameterTypes.contentEquals(
+                arrayOf(String::class.java, modeClass),
+            )
+        } ?: return BridgeResult(false)
+        val api = apiGetter.apply { isAccessible = true }.invoke(null) ?: return BridgeResult(false)
+        val officialMode = modeFactory.apply { isAccessible = true }.invoke(
             null,
             SmartAudioFreeClip2BridgePolicy.officialModeFor(mode),
         ) ?: return BridgeResult(false)
@@ -554,17 +579,13 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
          * 调用 O(address, mode)，而不是通用 AAM 的 j3(mode)。后者虽然可能返回 true，
          * 但不会更新 FreeClip 2 的 MBB 状态缓存，也不会触发当前页面的状态回调。
          */
-        apiClass.declaredMethods.first { method ->
-            method.name == "O" && method.parameterTypes.contentEquals(
-                arrayOf(String::class.java, modeClass),
-            )
-        }.apply { isAccessible = true }.invoke(api, address, officialMode)
+        writeMethod.apply { isAccessible = true }.invoke(api, address, officialMode)
 
         // 与官方控件一致，写入后查询一次独立空间音频状态，刷新其 MBB 缓存/监听器。
         runCatching {
-            apiClass.declaredMethods.first { method ->
+            apiClass.declaredMethods.firstOrNull { method ->
                 method.name == "n" && method.parameterTypes.contentEquals(arrayOf(String::class.java))
-            }.apply { isAccessible = true }.invoke(api, address)
+            }?.apply { isAccessible = true }?.invoke(api, address)
         }.onFailure { Log.w(TAG, "Unable to query official FreeClip 2 spatial state", it) }
 
         Log.i(
@@ -580,9 +601,12 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
     private fun currentDeviceAddress(): String? = runCatching {
         val pluginClass = findClass("com.huawei.audiodevicekit.kitutils.plugin.Plugin")
         val busClass = findClass("q7.a")
-        val getPlugin = pluginClass.declaredMethods.first { method ->
+        // On SmartAudio v2.0.8.343+, obfuscated `q7.a` may collide with unrelated classes (e.g. ZXing).
+        // Verify it actually declares Huawei CurrentDeviceBus methods before passing to Plugin.get().
+        if (!isCompatibleCurrentDeviceBusClass(busClass)) return@runCatching null
+        val getPlugin = pluginClass.declaredMethods.firstOrNull { method ->
             method.name == "get" && method.parameterTypes.contentEquals(arrayOf(Class::class.java))
-        }.apply { isAccessible = true }
+        }?.apply { isAccessible = true } ?: return@runCatching null
         val bus = getPlugin.invoke(null, busClass) ?: return@runCatching null
         val direct = invokeNoArg(bus, "T0") as? String
         val info = invokeNoArg(bus, "getDeviceInfo")
@@ -590,6 +614,11 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
             direct ?: info?.let { invokeNoArg(it, "c") as? String },
         )
     }.getOrNull()
+
+    internal fun isCompatibleCurrentDeviceBusClass(busClass: Class<*>): Boolean =
+        busClass.isInterface && busClass.methods.any { method ->
+            (method.name == "getDeviceInfo" || method.name == "T0") && method.parameterTypes.isEmpty()
+        }
 
     private fun invokeNoArg(target: Any, methodName: String): Any? = target.javaClass.methods
         .firstOrNull { it.name == methodName && it.parameterTypes.isEmpty() }

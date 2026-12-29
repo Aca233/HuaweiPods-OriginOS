@@ -33,9 +33,12 @@ import moe.chenxy.huaweipods.config.NotificationPresentationPolicy
 import moe.chenxy.huaweipods.config.PodImagePrefs
 import moe.chenxy.huaweipods.config.PodImageResource
 import moe.chenxy.huaweipods.config.preferredImagePath
+import moe.chenxy.huaweipods.pods.FreeClip2SpatialAudioMode
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
+import moe.chenxy.huaweipods.pods.NoiseControlMode
 import moe.chenxy.huaweipods.pods.displayName
 import moe.chenxy.huaweipods.pods.encodeHuaweiDeviceRouteForBroadcast
+import moe.chenxy.huaweipods.pods.isKnown
 import moe.chenxy.huaweipods.pods.isSupported
 import moe.chenxy.huaweipods.pods.supportsAnc
 import moe.chenxy.huaweipods.platform.RomFamily
@@ -132,6 +135,9 @@ object MiBluetoothToastHook : HookContext() {
     private val lastCaseReported = ConcurrentHashMap<String, Boolean>()
     private val lastCaseOpenPopupAt = ConcurrentHashMap<String, Long>()
     private val liveConnectionCards = ConcurrentHashMap<String, ColorOsLiveConnectionCard>()
+    private val latestAncModes = ConcurrentHashMap<String, NoiseControlMode>()
+    private val latestSpatialModes = ConcurrentHashMap<String, FreeClip2SpatialAudioMode>()
+    private val latestOriginDevices = ConcurrentHashMap<String, Pair<BluetoothDevice, BatteryParams>>()
     private val lowBatteryTracker = ColorOsLowBatteryTracker()
     @Volatile
     private var latestBatteryUpdate: Pair<BluetoothDevice, BatteryParams>? = null
@@ -144,16 +150,22 @@ object MiBluetoothToastHook : HookContext() {
     private var colorOsHostReadyReceiver: BroadcastReceiver? = null
 
     override fun onHook() {
-        val isColorOsHost =
-            RomIntegrationPolicy.detect(android.os.Build.MANUFACTURER, android.os.Build.BRAND) ==
-                RomFamily.COLOR_OS
+        val romFamily = RomIntegrationPolicy.detect(android.os.Build.MANUFACTURER, android.os.Build.BRAND)
+        val isColorOsHost = romFamily == RomFamily.COLOR_OS
+        val isOriginOsHost = romFamily == RomFamily.ORIGIN_OS
 
         fun cancelNotificationForAddress(address: String, context: Context) {
             if (address.isBlank()) return
             val notificationManager = context.getSystemService("notification") as NotificationManager
             notificationManager.cancel("BTHeadset$address", 10003)
             notificationManager.cancel("HuaweiPodsPopup$address", 10004)
+            if (isOriginOsHost) {
+                OriginOsAtomicIslandBridge.cancelForAddress(context, address)
+            }
             activeNotificationAddresses.remove(address)
+            latestOriginDevices.remove(address)
+            latestAncModes.remove(address)
+            latestSpatialModes.remove(address)
         }
 
         fun clearColorOsConnectionPopup(address: String, context: Context) {
@@ -195,6 +207,9 @@ object MiBluetoothToastHook : HookContext() {
             activeNotificationAddresses.toList().forEach { address ->
                 runCatching { cancelNotificationForAddress(address, context) }
                     .onFailure { Log.w("HuaweiPods", "Failed to cancel disabled Pod Notification", it) }
+            }
+            if (isOriginOsHost) {
+                OriginOsAtomicIslandBridge.cancelAll(context)
             }
             // Hook 进程重启后内存集合为空，但旧通知仍可能留在 SystemUI；按本模块固定 tag/id 补扫。
             runCatching {
@@ -297,6 +312,26 @@ object MiBluetoothToastHook : HookContext() {
                     return
                 }
                 val deviceRoute = DeviceRoutePrefs.resolve(prefs, address, deviceName)
+                if (isOriginOsHost) {
+                    latestOriginDevices[address] = bluetoothDevice to batteryParams
+                    val clickPi = popupPendingIntent(context, bluetoothDevice, deviceName)
+                    val postedIsland = OriginOsAtomicIslandBridge.publishPermanentIsland(
+                        context = context,
+                        device = bluetoothDevice,
+                        battery = batteryParams,
+                        ancMode = latestAncModes[address],
+                        spatialMode = latestSpatialModes[address],
+                        route = deviceRoute,
+                        prefs = prefs,
+                        clickPendingIntent = clickPi,
+                    )
+                    if (postedIsland) {
+                        val notificationManager = context.getSystemService("notification") as NotificationManager
+                        notificationManager.cancel("BTHeadset$address", 10003)
+                        activeNotificationAddresses.add(address)
+                        return
+                    }
+                }
                 val offerAncAction = shouldOfferNotificationAncAction(deviceRoute)
                 val lockscreenVisibility = if (ConfigManager.lockscreenNotificationEnabled()) {
                     Notification.VISIBILITY_PUBLIC
@@ -722,6 +757,8 @@ object MiBluetoothToastHook : HookContext() {
                                     }
                                     if (!ConfigManager.persistentNotificationEnabled()) {
                                         cancelAllPodsNotifications(context)
+                                    } else if (isOriginOsHost) {
+                                        requestCurrentNotificationRestore(context)
                                     }
                                 }
                                 HuaweiPodsAction.ACTION_POD_IMAGES_CHANGED -> {
@@ -733,6 +770,29 @@ object MiBluetoothToastHook : HookContext() {
                                 }
                                 HuaweiPodsAction.ACTION_PREVIEW_LOW_BATTERY_REMINDER -> {
                                     previewLowBatteryReminder(context)
+                                }
+                                HuaweiPodsAction.ACTION_PODS_ANC_CHANGED -> {
+                                    val address = intent.getStringExtra("address") ?: return@runCatching
+                                    val mode = NoiseControlMode.fromBroadcastStatus(intent.getIntExtra("status", -1))
+                                        .takeIf { it.isKnown() } ?: return@runCatching
+                                    latestAncModes[address] = mode
+                                    if (isOriginOsHost && ConfigManager.persistentNotificationEnabled()) {
+                                        latestOriginDevices[address]?.let { (dev, batt) ->
+                                            createPodsNotification(dev, context, batt)
+                                        }
+                                    }
+                                }
+                                HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED -> {
+                                    val address = intent.getStringExtra("address") ?: return@runCatching
+                                    val mode = FreeClip2SpatialAudioMode.fromProtocolValue(
+                                        intent.getIntExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, -1),
+                                    ) ?: return@runCatching
+                                    latestSpatialModes[address] = mode
+                                    if (isOriginOsHost && ConfigManager.persistentNotificationEnabled()) {
+                                        latestOriginDevices[address]?.let { (dev, batt) ->
+                                            createPodsNotification(dev, context, batt)
+                                        }
+                                    }
                                 }
                                 HuaweiPodsAction.ACTION_UPDATE_PODS_NOTIFICATION -> {
                                     val batteryParams = intent.getParcelableExtra(
@@ -785,6 +845,42 @@ object MiBluetoothToastHook : HookContext() {
                                         // ColorOS does not consistently emit the separate strong-toast request.
                                         // The first verified battery update is the reliable connected-device event.
                                         showColorOsConnectionPopup(address, context, batteryParams, caseOpened)
+                                    } else if (isOriginOsHost) {
+                                        val caseReported = batteryParams.case?.isConnected == true
+                                        val caseOpened = isColorOsCaseOpened(
+                                            previousCaseReported = lastCaseReported.put(address, caseReported),
+                                            caseReported = caseReported,
+                                        )
+                                        val now = android.os.SystemClock.elapsedRealtime()
+                                        if (caseOpened && shouldShowColorOsCaseOpenPopup(lastCaseOpenPopupAt[address], now)) {
+                                            lastCaseOpenPopupAt[address] = now
+                                            officialPopupShownAddresses.remove(address)
+                                        }
+                                        if (!ConfigManager.bottomPopupEnabled() && address !in officialPopupShownAddresses) {
+                                            val screenInteractive =
+                                                (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == true
+                                            val keyguardLocked =
+                                                (context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
+                                            if (screenInteractive && !keyguardLocked) {
+                                                val btName = runCatching { device.name }.getOrNull()
+                                                val route = DeviceRoutePrefs.resolve(prefs, address, btName)
+                                                if (route.isSupported) {
+                                                    OriginOsAtomicIslandBridge.showConnectionBanner(
+                                                        context = context,
+                                                        device = device,
+                                                        battery = batteryParams,
+                                                        route = route,
+                                                        prefs = prefs,
+                                                        clickPendingIntent = popupPendingIntent(
+                                                            context,
+                                                            device,
+                                                            device.notificationDisplayName(),
+                                                        ),
+                                                    )
+                                                    markOfficialPopupShown(address)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 HuaweiPodsAction.ACTION_CANCEL_PODS_NOTIFICATION -> {
@@ -880,6 +976,8 @@ object MiBluetoothToastHook : HookContext() {
                     addHuaweiPodsAction(HuaweiPodsAction.ACTION_UPDATE_PODS_NOTIFICATION)
                     addHuaweiPodsAction(HuaweiPodsAction.ACTION_PREVIEW_LOW_BATTERY_REMINDER)
                     addHuaweiPodsAction(HuaweiPodsAction.ACTION_CANCEL_PODS_NOTIFICATION)
+                    addHuaweiPodsAction(HuaweiPodsAction.ACTION_PODS_ANC_CHANGED)
+                    addHuaweiPodsAction(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED)
                     addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
                     addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
                     addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
@@ -1006,6 +1104,10 @@ object MiBluetoothToastHook : HookContext() {
             disconnectedNotificationAddresses.clear()
             officialPopupShownAddresses.clear()
             liveConnectionCards.clear()
+            latestAncModes.clear()
+            latestSpatialModes.clear()
+            latestOriginDevices.clear()
+            OriginOsAtomicIslandBridge.clearSessionState()
             lastCaseReported.clear()
             lastCaseOpenPopupAt.clear()
             lowBatteryTracker.clear()

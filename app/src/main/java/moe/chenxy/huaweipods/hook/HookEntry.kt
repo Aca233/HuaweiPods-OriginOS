@@ -1,6 +1,7 @@
 package moe.chenxy.huaweipods.hook
 
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Bundle
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
@@ -11,6 +12,8 @@ import moe.chenxy.huaweipods.config.DeviceRoutePrefs
 import moe.chenxy.huaweipods.config.LowLatencyPrefs
 import moe.chenxy.huaweipods.l2hc.L2hcBluetoothHook
 import moe.chenxy.huaweipods.l2hc.L2hcSettingsHook
+import moe.chenxy.huaweipods.platform.RomFamily
+import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRouteResolver
 import moe.chenxy.huaweipods.utils.ModuleResourceResolver
 
@@ -47,37 +50,63 @@ open class HookEntry : XposedModule() {
 
         val previousStrict = strictInstall.get()
         strictInstall.set(requireComplete)
+        val romFamily = RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND)
         try {
             BuildVariantHooks.installForPackage(this, packageName, classLoader)
 
             when (packageName) {
                 "com.android.bluetooth" -> {
                     loadHook("bluetooth-l2hc", L2hcBluetoothHook, classLoader, packageName)
-                    loadHook("bluetooth-wear-gate", ColorOsBluetoothWearGateHook, classLoader, packageName)
+                    if (romFamily == RomFamily.ORIGIN_OS) {
+                        loadHook("originos-battery-guard", OriginOsBatteryBridgeHook, classLoader, packageName)
+                        loadHook("originos-wear-gate", OriginOsBluetoothWearGateHook, classLoader, packageName)
+                    } else {
+                        loadHook("bluetooth-wear-gate", ColorOsBluetoothWearGateHook, classLoader, packageName)
+                    }
                     loadHook("bluetooth-headset-state", HeadsetStateDispatcher, classLoader, packageName)
                     loadHook("bluetooth-hfp-battery", HuaweiHfpBatteryAtHook(), classLoader, packageName)
-                    // ColorOS 没有独立的蓝牙 UI 进程，连接弹窗、常驻通知与流体云都由系统蓝牙进程发起。
+                    // 连接弹窗、常驻通知与原子岛/流体云都由系统蓝牙进程发起。
                     loadHook("bluetooth-notification", MiBluetoothToastHook, classLoader, packageName)
                 }
-                "com.heytap.mydevices" -> {
-                    loadHook("coloros-mydevices", ColorOsMyDevicesHook, classLoader, packageName)
-                    loadHook("coloros-device-space-images", ColorOsDeviceSpaceHook, classLoader, packageName)
-                    // seedling 卡片（控制中心里的设备卡片条）的数据模型在这里构建，卡片只有一个电量槽位。
-                    loadHook("coloros-seedling-card", ColorOsSeedlingCardBatteryHook, classLoader, packageName)
+                "com.vivo.systemuiplugin" -> {
+                    if (romFamily == RomFamily.ORIGIN_OS) {
+                        loadHook("originos-systemui-battery", OriginOsSystemUiBatteryHook, classLoader, packageName)
+                        loadHook("originos-systemui-volume-detail", OriginOsSystemUiVolumeDetailHook, classLoader, packageName)
+                    }
                 }
-                "com.heytap.accessory" ->
-                    loadHook("coloros-accessory", ColorOsAccessoryFrameworkHook, classLoader, packageName)
+                "com.heytap.mydevices" -> {
+                    if (romFamily == RomFamily.COLOR_OS) {
+                        loadHook("coloros-mydevices", ColorOsMyDevicesHook, classLoader, packageName)
+                        loadHook("coloros-device-space-images", ColorOsDeviceSpaceHook, classLoader, packageName)
+                        // seedling 卡片（控制中心里的设备卡片条）的数据模型在这里构建，卡片只有一个电量槽位。
+                        loadHook("coloros-seedling-card", ColorOsSeedlingCardBatteryHook, classLoader, packageName)
+                    }
+                }
+                "com.heytap.accessory" -> {
+                    if (romFamily == RomFamily.COLOR_OS) {
+                        loadHook("coloros-accessory", ColorOsAccessoryFrameworkHook, classLoader, packageName)
+                    }
+                }
                 "com.android.settings" -> {
-                    // ColorOS 把设备详细信息页留在 AOSP Settings：那一页只有单值电量，需要单独补三段。
-                    loadHook("android-settings-device-detail", ColorOsDeviceDetailBatteryHook, classLoader, packageName)
+                    if (romFamily == RomFamily.ORIGIN_OS) {
+                        loadHook("originos-settings-bluetooth", OriginOsSettingsBluetoothHook, classLoader, packageName)
+                    } else {
+                        // ColorOS 把设备详细信息页留在 AOSP Settings：那一页只有单值电量，需要单独补三段。
+                        loadHook("android-settings-device-detail", ColorOsDeviceDetailBatteryHook, classLoader, packageName)
+                    }
                     loadHook("settings-l2hc", L2hcSettingsHook, classLoader, packageName)
                 }
-                "com.oplus.wirelesssettings" ->
-                    loadHook("coloros-wirelesssettings", ColorOsWirelessSettingsHook, classLoader, packageName)
+                "com.oplus.wirelesssettings" -> {
+                    if (romFamily == RomFamily.COLOR_OS) {
+                        loadHook("coloros-wirelesssettings", ColorOsWirelessSettingsHook, classLoader, packageName)
+                    }
+                }
                 "com.android.systemui" -> {
-                    // 控制中心/通知栏的蓝牙卡片是 seedling 数据驱动，先挂探针摸清是谁在写电量文本。
-                    loadHook("coloros-systemui", ColorOsSystemUiBatteryHook, classLoader, packageName)
-                    loadHook("coloros-systemui-volume-detail", ColorOsSystemUiVolumeDetailHook, classLoader, packageName)
+                    if (romFamily == RomFamily.COLOR_OS) {
+                        // 控制中心/通知栏的蓝牙卡片是 seedling 数据驱动，先挂探针摸清是谁在写电量文本。
+                        loadHook("coloros-systemui", ColorOsSystemUiBatteryHook, classLoader, packageName)
+                        loadHook("coloros-systemui-volume-detail", ColorOsSystemUiVolumeDetailHook, classLoader, packageName)
+                    }
                 }
             }
         } finally {
@@ -107,6 +136,7 @@ open class HookEntry : XposedModule() {
 
     private fun supportsPackage(packageName: String): Boolean =
         packageName == "com.android.bluetooth" ||
+            packageName == "com.vivo.systemuiplugin" ||
             packageName == "com.heytap.mydevices" ||
             packageName == "com.heytap.accessory" ||
             packageName == "com.oplus.wirelesssettings" ||

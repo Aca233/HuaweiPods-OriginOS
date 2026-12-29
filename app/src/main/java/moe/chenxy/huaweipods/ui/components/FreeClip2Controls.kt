@@ -174,8 +174,10 @@ internal fun FreeClip2SettingsGroups(
     val prefs = remember(context) {
         context.getSharedPreferences(ConfigManager.PREFS_NAME, Context.MODE_PRIVATE)
     }
-    val isColorOs = remember {
-        RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND) == RomFamily.COLOR_OS
+    val supportsWearRoute = remember {
+        RomIntegrationPolicy.supportsWearRouteControl(
+            RomIntegrationPolicy.detect(Build.MANUFACTURER, Build.BRAND),
+        )
     }
     var wearRemoveAction by remember {
         mutableStateOf(
@@ -187,7 +189,7 @@ internal fun FreeClip2SettingsGroups(
     Column(Modifier.fillMaxWidth()) {
         FreeClip2Section(R.string.freeclip2_smart_features) {
             BooleanFeaturePreference(R.string.freeclip2_wear_detection, FreeClip2BooleanFeature.WEAR_DETECTION, settings)
-            if (isColorOs && settings.values[FreeClip2BooleanFeature.WEAR_DETECTION] != false) {
+            if (supportsWearRoute && settings.values[FreeClip2BooleanFeature.WEAR_DETECTION] != false) {
                 EnumPreference(
                     title = stringResource(R.string.wear_remove_media_action),
                     selected = wearRemoveAction,

@@ -5,6 +5,8 @@ internal object PodImageProviderAccessPolicy {
 
     private val imageConsumerPackages = setOf(
         "com.android.bluetooth",
+        "com.vivo.systemuiplugin",
+        "com.android.settings",
         "com.heytap.accessory",
         "com.heytap.mydevices",
     )
@@ -12,6 +14,8 @@ internal object PodImageProviderAccessPolicy {
     private val presentationConsumerPackages = setOf(
         "com.android.launcher",
         "com.android.systemui",
+        "com.vivo.systemuiplugin",
+        "com.android.settings",
         "com.coloros.assistantscreen",
         "com.oplus.pantanal.ums",
         "com.oplus.cardservice",

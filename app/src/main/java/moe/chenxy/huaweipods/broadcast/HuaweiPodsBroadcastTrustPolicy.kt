@@ -34,6 +34,12 @@ object HuaweiPodsBroadcastTrustPolicy {
     const val PACKAGE_HEYTAP_ACCESSORY = "com.heytap.accessory"
     const val PACKAGE_HEYTAP_MYDEVICES = "com.heytap.mydevices"
     const val PACKAGE_SYSTEMUI = "com.android.systemui"
+    const val PACKAGE_VIVO_SYSTEMUI_PLUGIN = "com.vivo.systemuiplugin"
+
+    private val systemUiControlSenders = setOf(
+        PACKAGE_SYSTEMUI,
+        PACKAGE_VIVO_SYSTEMUI_PLUGIN,
+    )
 
     /** 受信任的控制广播发送方（包括应用自身及被 Hook 的 ColorOS 系统组件） */
     private val trustedAppControlSenders = setOf(
@@ -218,7 +224,7 @@ object HuaweiPodsBroadcastTrustPolicy {
         return when (resolveDomain(action)) {
             BroadcastActionDomain.APP_CONTROL ->
                 isTrustedAppControlSender(senderPackage) ||
-                    (senderPackage == PACKAGE_SYSTEMUI &&
+                    (senderPackage != null && senderPackage in systemUiControlSenders &&
                         HuaweiPodsAction.canonical(action) in systemUiControlActions)
             BroadcastActionDomain.BLUETOOTH_STATE -> isTrustedBluetoothStateSender(senderPackage)
             BroadcastActionDomain.SMART_AUDIO -> isTrustedSmartAudioSender(senderPackage)
