@@ -268,8 +268,14 @@
     <string name="onboarding_ready_group">For help or feedback, open an issue on GitHub: ByteJuno/HuaweiPods-ColorOS</string>
     <string name="huawei_equalizer_title">Custom equalizer</string>
     <string name="huawei_equalizer_summary">Reads the current earphone curve before editing</string>
-    <string name="l2hc_enabled">Enable L2HC 2.0 (Experimental)</string>
-    <string name="l2hc_enabled_summary">Inject Huawei L2HC 2.0 codec into Bluetooth stack (reboot recommended for full effect; some models like FreeClip 2 disable onboard spatial audio under L2HC—switch back to AAC in Developer Options if needed)</string>
+    <string name="l2hc_enabled">Enable L2HC 2.0 Hook (Module)</string>
+    <string name="l2hc_enabled_summary">Inject Huawei L2HC 2.0 codec into the Bluetooth stack (restarting Bluetooth or rebooting is required to fully unload the native hook; use Runtime Audio Codec below to switch live between L2HC 2.0 and original AAC without reboot)</string>
+    <string name="l2hc_runtime_codec_title">Runtime Audio Codec (No Reboot)</string>
+    <string name="l2hc_runtime_codec_summary">Switch live between L2HC 2.0 and original AAC across reconnects without reboot; switching to AAC gracefully exits HVS 1.5 and restores native hardware-offloaded AAC</string>
+    <string name="l2hc_runtime_codec_summary_active">Active: %1$s · Switch live between L2HC 2.0 and original AAC without reboot</string>
+    <string name="l2hc_runtime_codec_l2hc">L2HC 2.0 (HD)</string>
+    <string name="l2hc_runtime_codec_aac">Original AAC (Stock / Onboard Spatial)</string>
+    <string name="l2hc_runtime_codec_switch_failed">Unable to switch audio codec right now; check earbud connection</string>
     <string name="l2hc_bitrate">L2HC Bitrate Mode</string>
     <string name="l2hc_bitrate_summary">Choose adaptive bitrate or lock a target rate</string>
     <string name="l2hc_bitrate_adaptive">Adaptive (Recommended)</string>

@@ -37,6 +37,7 @@ int g_resolved_count;
 bool g_stack_installed;
 bool g_encoder_bound;
 bool g_module_enabled = false;
+bool g_l2hc_select_allowed = true;
 pthread_mutex_t g_install_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 Hook hook;
@@ -141,12 +142,16 @@ void after_setup_codec(SessionTrioState& s) {
     if (!is_module_enabled()) {
         encoder_rate_pending = false;
         s.configured_rate = 0;
+        __atomic_store_n(&l2hc_encoder_active, false, __ATOMIC_RELAXED);
         return;
     }
     const bool new_registered_codec = encoder_rate_pending;
     s.configured_rate = encoder_rate_pending ? encoder_rate : 0;
     encoder_rate_pending = false;
     const bool registered = s.configured_rate != 0;
+    if (!new_registered_codec) {
+        __atomic_store_n(&l2hc_encoder_active, false, __ATOMIC_RELAXED);
+    }
     if (s.session_started && registered != s.session_registered) {
         info("session_switch", s.session_registered, registered);
         handle_end_session(s);
@@ -823,6 +828,14 @@ void set_module_enabled(bool enabled) {
 
 bool is_module_enabled() {
     return __atomic_load_n(&g_module_enabled, __ATOMIC_RELAXED);
+}
+
+void set_l2hc_select_allowed(bool allowed) {
+    __atomic_store_n(&g_l2hc_select_allowed, allowed, __ATOMIC_RELAXED);
+}
+
+bool l2hc_select_allowed() {
+    return __atomic_load_n(&g_l2hc_select_allowed, __ATOMIC_RELAXED);
 }
 
 void try_install() { install(); }

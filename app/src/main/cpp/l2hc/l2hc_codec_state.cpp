@@ -87,6 +87,13 @@ bool set_peer_capability(void* object, const uint8_t* peer) {
 
 uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
                      uint8_t* selected) {
+    // When runtime codec preference is AAC (or user switched away from L2HC),
+    // skip selecting L2HC while keeping set_peer_capability intact so L2HC stays
+    // selectable in Developer Options and in-app quick switch without rebooting.
+    if (!port::l2hc_select_allowed()) {
+        port::info("l2hc_select_skipped", 0, 0);
+        return kBadCodec;
+    }
     uint8_t config[kInfoSize];
 
     // 采样率选择仿照原作者的 SSC UHQ hook

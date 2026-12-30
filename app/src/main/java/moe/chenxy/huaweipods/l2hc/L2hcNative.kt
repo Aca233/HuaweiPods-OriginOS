@@ -41,6 +41,11 @@ internal object L2hcNative {
         runCatching { nativeSetEnabled(enabled) }
     }
 
+    fun setSelectAllowed(allowed: Boolean) {
+        if (!ensureLoaded()) return
+        runCatching { nativeSetSelectAllowed(allowed) }
+    }
+
     fun setQualityMode(mode: Int) {
         if (!ensureLoaded()) return
         runCatching { nativeSetQualityMode(mode) }
@@ -188,6 +193,7 @@ internal object L2hcNative {
 
     @JvmStatic private external fun nativePrepareVendor(): Boolean
     @JvmStatic private external fun nativeSetEnabled(enabled: Boolean)
+    @JvmStatic private external fun nativeSetSelectAllowed(allowed: Boolean)
     @JvmStatic private external fun nativeSetQualityMode(mode: Int)
     @JvmStatic private external fun nativeSetTargetBitrateKbps(kbps: Int)
     @JvmStatic private external fun nativeSetEchoEnabled(enabled: Boolean)

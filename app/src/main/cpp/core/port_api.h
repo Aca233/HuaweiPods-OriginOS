@@ -17,6 +17,8 @@ uint32_t write_req_fail_count();
 
 void set_module_enabled(bool enabled);
 bool is_module_enabled();
+void set_l2hc_select_allowed(bool allowed);
+bool l2hc_select_allowed();
 void try_install();
 bool is_stack_installed();
 int resolved_symbol_count();

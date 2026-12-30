@@ -103,6 +103,9 @@ object L2hcBluetoothHook : HookContext() {
     private var lastAppliedEnabled: Boolean? = null
 
     @Volatile
+    private var lastAppliedRuntimeCodecMode: Int? = null
+
+    @Volatile
     private var hostContext: Context? = null
 
     @Volatile
@@ -181,27 +184,66 @@ object L2hcBluetoothHook : HookContext() {
 
     private fun applyConfig(triggerRenego: Boolean) {
         val cfg = ConfigManager.current()
+        val preferAac = cfg.l2hcRuntimeCodecMode == L2hcConstants.CODEC_MODE_AAC
         L2hcNative.setTargetBitrateKbps(cfg.l2hcBitrateKbps)
         val activeAddr = runCatching { activeDevice()?.address }.getOrNull()
         val wantHz = configuredRateHzFor(activeAddr)
         L2hcNative.setRateHz(wantHz)
-        L2hcNative.setEnabled(cfg.l2hcEnabled)
 
         val prevEnabled = lastAppliedEnabled
+        val prevMode = lastAppliedRuntimeCodecMode
         lastAppliedEnabled = cfg.l2hcEnabled
-        if (triggerRenego && cfg.l2hcEnabled && prevEnabled == false) {
-            autoSelectPolicy.clearAll()
+        lastAppliedRuntimeCodecMode = cfg.l2hcRuntimeCodecMode
+
+        if (triggerRenego && prevEnabled == true && !cfg.l2hcEnabled) {
+            // Gracefully switch any active L2HC earbuds back to original AAC before disabling
+            // native routing so media does not drop into silence mid-session.
+            val switched = switchRuntimeCodec(
+                target = L2hcConstants.CODEC_TARGET_AAC,
+                address = null,
+                updateRuntimePreference = false,
+            )
+            L2hcNative.setSelectAllowed(false)
+            if (switched) {
+                mainHandler.postDelayed({
+                    if (!ConfigManager.l2hcEnabled()) {
+                        L2hcNative.setEnabled(false)
+                    }
+                }, 600L)
+            } else {
+                L2hcNative.setEnabled(false)
+            }
+        } else {
+            L2hcNative.setEnabled(cfg.l2hcEnabled)
+            autoSelectPolicy.setRuntimePreferAac(preferAac)
+            L2hcNative.setSelectAllowed(cfg.l2hcEnabled && !preferAac)
+
+            if (triggerRenego && cfg.l2hcEnabled && prevEnabled == false && !preferAac) {
+                autoSelectPolicy.clearAll()
+                switchRuntimeCodec(
+                    target = L2hcConstants.CODEC_TARGET_L2HC,
+                    address = null,
+                    updateRuntimePreference = false,
+                )
+            } else if (triggerRenego && cfg.l2hcEnabled && prevMode != null && prevMode != cfg.l2hcRuntimeCodecMode) {
+                switchRuntimeCodec(
+                    target = if (preferAac) L2hcConstants.CODEC_TARGET_AAC else L2hcConstants.CODEC_TARGET_L2HC,
+                    address = null,
+                    updateRuntimePreference = true,
+                )
+            }
         }
 
         val prev96k = lastAppliedSampleRate96k
         lastAppliedSampleRate96k = cfg.l2hcSampleRate96k
 
-        if (triggerRenego && cfg.l2hcEnabled && prev96k != null && prev96k != cfg.l2hcSampleRate96k) {
+        if (triggerRenego && cfg.l2hcEnabled && !preferAac && prev96k != null && prev96k != cfg.l2hcSampleRate96k) {
             renegotiateActiveDeviceRate(wantHz)
         }
         Log.d(
             TAG,
-            "applied config enabled=${cfg.l2hcEnabled} kbps=${cfg.l2hcBitrateKbps} rate96k=${cfg.l2hcSampleRate96k}",
+            "applied config enabled=${cfg.l2hcEnabled} runtimeMode=${cfg.l2hcRuntimeCodecMode} " +
+                "kbps=${cfg.l2hcBitrateKbps} rate96k=${cfg.l2hcSampleRate96k}",
         )
     }
 
@@ -259,6 +301,27 @@ object L2hcBluetoothHook : HookContext() {
                     L2hcHvsController.broadcastStatus(ctx ?: context)
                     return
                 }
+                if (action == HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST) {
+                    if (!HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action, sender)) return
+                    val target = intent.getStringExtra(HuaweiPodsAction.EXTRA_CODEC_TARGET)
+                        ?: return
+                    val address = intent.getStringExtra("address")
+                    val ok = switchRuntimeCodec(
+                        target = target,
+                        address = address,
+                        updateRuntimePreference = true,
+                    )
+                    val device = resolveTargetDevice(address)
+                    broadcastCodecState(ctx ?: context, device, status = null, switchSuccess = ok)
+                    return
+                }
+                if (action == HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY) {
+                    if (!HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action, sender)) return
+                    val address = intent.getStringExtra("address")
+                    val device = resolveTargetDevice(address)
+                    broadcastCodecState(ctx ?: context, device, status = null, switchSuccess = true)
+                    return
+                }
                 if (action == L2hcConstants.ACTION_QUALITY_SET || action == L2hcConstants.ACTION_QUALITY_QUERY) {
                     if (sender != PACKAGE_SETTINGS && sender != PACKAGE_WIRELESS_SETTINGS) return
                     val mode = if (action == L2hcConstants.ACTION_QUALITY_SET) {
@@ -274,6 +337,8 @@ object L2hcBluetoothHook : HookContext() {
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_CONFIG_CHANGED)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_HVS_STATUS_QUERY)
+            addHuaweiPodsAction(HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST)
+            addHuaweiPodsAction(HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY)
             addAction(L2hcConstants.ACTION_QUALITY_SET)
             addAction(L2hcConstants.ACTION_QUALITY_QUERY)
         }
@@ -329,16 +394,30 @@ object L2hcBluetoothHook : HookContext() {
                         ?: return@hookBefore
                     val config = args.getOrNull(1) as? BluetoothCodecConfig ?: return@hookBefore
                     val isL2hc = L2hcConstants.matches(config)
+                    val hasExt = L2hcConstants.extendedCodecType(config) != null
+                    val isSystemDefault =
+                        config.codecType == L2HC_SOURCE_CODEC_TYPE_INVALID && !hasExt
                     autoSelectPolicy.onExternalCodecPreference(
                         address = device.address,
                         codecType = config.codecType,
-                        hasExtendedCodecType = L2hcConstants.extendedCodecType(config) != null,
+                        hasExtendedCodecType = hasExt,
                         isL2hc = isL2hc,
                     )
+                    if (isL2hc || isSystemDefault) {
+                        // Re-allow native L2HC selection BEFORE A2dpCodecs::setCodecUserConfig runs
+                        // so Developer Options can seamlessly switch back from AAC to L2HC anytime.
+                        L2hcNative.setSelectAllowed(ConfigManager.l2hcEnabled())
+                    } else {
+                        // User explicitly picked AAC/SBC/LDAC in Developer Options: suppress native
+                        // L2HC re-selection and exit phone-side HVS cleanly without bounce-back.
+                        L2hcNative.setSelectAllowed(false)
+                        L2hcHvsController.suspendForAacSwitch(device)
+                    }
                     Log.i(
                         TAG,
                         "external codec preference addr=${device.address} codecType=${config.codecType} " +
-                            "isL2hc=$isL2hc suppressed=${autoSelectPolicy.isSuppressed(device.address)}",
+                            "isL2hc=$isL2hc suppressed=${autoSelectPolicy.isSuppressed(device.address)} " +
+                            "runtimePreferAac=${autoSelectPolicy.isRuntimePreferAac()}",
                     )
                 }
             }.onFailure {
@@ -374,6 +453,9 @@ object L2hcBluetoothHook : HookContext() {
             } else {
                 L2hcHvsController.onDeviceDisconnected(addr)
                 autoSelectPolicy.onDisconnected(addr)
+                L2hcNative.setSelectAllowed(
+                    ConfigManager.l2hcEnabled() && !autoSelectPolicy.isRuntimePreferAac(),
+                )
             }
             return
         }
@@ -406,6 +488,7 @@ object L2hcBluetoothHook : HookContext() {
             activeL2hcDevices.remove(addrKey)
         }
         L2hcHvsController.onL2hcCodecState(device, isL2hc)
+        hostContext?.let { broadcastCodecState(it, device, status, switchSuccess = true) }
         if (!isL2hc) return
 
         hostContext?.let(::broadcastState)
@@ -649,6 +732,182 @@ object L2hcBluetoothHook : HookContext() {
             )
             true
         }.getOrDefault(false)
+    }
+
+    internal fun switchRuntimeCodec(
+        target: String,
+        address: String?,
+        updateRuntimePreference: Boolean,
+    ): Boolean {
+        val wantAac = target.equals(L2hcConstants.CODEC_TARGET_AAC, ignoreCase = true)
+        val wantL2hc = target.equals(L2hcConstants.CODEC_TARGET_L2HC, ignoreCase = true)
+        if (!wantAac && !wantL2hc) return false
+        if (wantL2hc && !ConfigManager.l2hcEnabled()) {
+            Log.w(TAG, "runtime switch to L2HC ignored: module L2HC hook disabled")
+            return false
+        }
+        val device = resolveTargetDevice(address)
+        val addr = device?.address ?: address
+        if (updateRuntimePreference) {
+            autoSelectPolicy.setRuntimePreferAac(wantAac)
+        } else if (wantAac) {
+            autoSelectPolicy.suppress(addr)
+        } else {
+            autoSelectPolicy.unsuppress(addr)
+        }
+        L2hcNative.setSelectAllowed(ConfigManager.l2hcEnabled() && !wantAac)
+        if (wantAac) {
+            L2hcHvsController.suspendForAacSwitch(device)
+        }
+        if (device == null) {
+            Log.i(TAG, "runtime codec preference updated without active device target=$target")
+            return true
+        }
+        return runCatching {
+            val status = codecStatus(device) ?: return false
+            val current = status.codecConfig
+            val selectable = status.codecsSelectableCapabilities
+            if (wantAac) {
+                if (L2hcConstants.isAac(current)) {
+                    Log.i(TAG, "runtime switch to AAC: already on AAC addr=${device.address}")
+                    return true
+                }
+                val aacCandidate = selectable.firstOrNull { L2hcConstants.isAac(it) } ?: run {
+                    Log.w(TAG, "runtime switch to AAC failed: AAC not selectable addr=${device.address}")
+                    return false
+                }
+                setCodecConfigPreference(device, buildAacCodecConfig(aacCandidate))
+                Log.i(TAG, "runtime switched active device to original AAC addr=${device.address}")
+                true
+            } else {
+                if (L2hcConstants.matches(current)) {
+                    Log.i(TAG, "runtime switch to L2HC: already on L2HC addr=${device.address}")
+                    return true
+                }
+                val l2hcCandidate = selectable.firstOrNull { L2hcConstants.matches(it) } ?: run {
+                    Log.w(TAG, "runtime switch to L2HC failed: L2HC not selectable addr=${device.address}")
+                    return false
+                }
+                val rateBit = sampleRateBit(configuredRateHzFor(device.address))
+                setCodecConfigPreference(
+                    device,
+                    buildCodecConfig(l2hcCandidate, rateBit, forAutoSelect = false),
+                )
+                Log.i(
+                    TAG,
+                    "runtime switched active device to L2HC addr=${device.address} rateBit=$rateBit",
+                )
+                true
+            }
+        }.onFailure {
+            Log.w(TAG, "runtime switch codec target=$target failed", it)
+        }.getOrDefault(false)
+    }
+
+    private fun resolveTargetDevice(address: String?): BluetoothDevice? {
+        val active = runCatching { activeDevice() }.getOrNull()
+        if (address.isNullOrBlank()) return active
+        if (active != null && active.address.equals(address, ignoreCase = true)) return active
+        return runCatching {
+            val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+            if (android.bluetooth.BluetoothAdapter.checkBluetoothAddress(address.uppercase())) {
+                adapter?.getRemoteDevice(address.uppercase())
+            } else {
+                active
+            }
+        }.getOrNull() ?: active
+    }
+
+    private fun broadcastCodecState(
+        context: Context,
+        device: BluetoothDevice?,
+        status: BluetoothCodecStatus?,
+        switchSuccess: Boolean,
+    ) {
+        val resolvedStatus = status ?: device?.let { runCatching { codecStatus(it) }.getOrNull() }
+        val current = resolvedStatus?.codecConfig
+        val selectable = resolvedStatus?.codecsSelectableCapabilities.orEmpty()
+        val l2hcAvailable = selectable.any { L2hcConstants.matches(it) }
+        val aacAvailable = selectable.any { L2hcConstants.isAac(it) }
+        val currentTarget = when {
+            L2hcConstants.matches(current) -> L2hcConstants.CODEC_TARGET_L2HC
+            L2hcConstants.isAac(current) -> L2hcConstants.CODEC_TARGET_AAC
+            else -> L2hcConstants.CODEC_TARGET_OTHER
+        }
+        val runtimeMode = if (autoSelectPolicy.isRuntimePreferAac()) {
+            L2hcConstants.CODEC_MODE_AAC
+        } else {
+            L2hcConstants.CODEC_MODE_L2HC
+        }
+        val label = formatCodecSummary(current)
+        val options = BroadcastOptions.makeBasic().apply { isShareIdentityEnabled = true }
+        runCatching {
+            val intent = Intent(HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_CHANGED)
+                .setPackage(HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP)
+                .putExtra("address", device?.address.orEmpty())
+                .putExtra(HuaweiPodsAction.EXTRA_ACTIVE_CODEC, label.orEmpty())
+                .putExtra(HuaweiPodsAction.EXTRA_CODEC_TARGET, currentTarget)
+                .putExtra(HuaweiPodsAction.EXTRA_CODEC_RUNTIME_MODE, runtimeMode)
+                .putExtra(HuaweiPodsAction.EXTRA_L2HC_AVAILABLE, l2hcAvailable)
+                .putExtra(HuaweiPodsAction.EXTRA_AAC_AVAILABLE, aacAvailable)
+                .putExtra(HuaweiPodsAction.EXTRA_CODEC_SWITCH_SUCCESS, switchSuccess)
+            context.sendBroadcast(intent, null, options.toBundle())
+        }.onFailure {
+            Log.w(TAG, "broadcast L2HC codec state failed", it)
+        }
+    }
+
+    private fun buildAacCodecConfig(source: BluetoothCodecConfig): BluetoothCodecConfig {
+        val builder = BluetoothCodecConfig.Builder()
+            .setExtendedCodecType(source.extendedCodecType)
+            .setCodecPriority(L2HC_MAX_CONFIG_PRIORITY)
+            .setSampleRate(highestSingleBit(source.sampleRate, BluetoothCodecConfig.SAMPLE_RATE_44100))
+            .setBitsPerSample(
+                highestSingleBit(source.bitsPerSample, BluetoothCodecConfig.BITS_PER_SAMPLE_16),
+            )
+            .setChannelMode(
+                highestSingleBit(source.channelMode, BluetoothCodecConfig.CHANNEL_MODE_STEREO),
+            )
+            .setCodecSpecific1(source.codecSpecific1)
+        runCatching {
+            BluetoothCodecConfig.Builder::class.java
+                .getMethod("setCodecType", Int::class.javaPrimitiveType)
+                .invoke(builder, BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC)
+        }
+        return builder.build()
+    }
+
+    private fun highestSingleBit(mask: Int, fallback: Int): Int {
+        if (mask <= 0) return fallback
+        return Integer.highestOneBit(mask)
+    }
+
+    private fun formatCodecSummary(config: BluetoothCodecConfig?): String? {
+        if (config == null) return null
+        val label = when {
+            L2hcConstants.matches(config) -> L2hcConstants.CODEC_NAME
+            L2hcConstants.isAac(config) -> "AAC"
+            else -> L2hcConstants.extendedCodecType(config)?.codecName?.takeIf { it.isNotBlank() }
+                ?: when (config.codecType) {
+                    BluetoothCodecConfig.SOURCE_CODEC_TYPE_LDAC -> "LDAC"
+                    BluetoothCodecConfig.SOURCE_CODEC_TYPE_SBC -> "SBC"
+                    else -> null
+                }
+        } ?: return null
+        val rate = when (highestRateHz(config.sampleRate)) {
+            44100 -> "44.1 kHz"
+            48000 -> "48 kHz"
+            88200 -> "88.2 kHz"
+            96000 -> "96 kHz"
+            else -> null
+        }
+        val depth = when {
+            config.bitsPerSample and BluetoothCodecConfig.BITS_PER_SAMPLE_32 != 0 -> "32 bit"
+            config.bitsPerSample and BluetoothCodecConfig.BITS_PER_SAMPLE_24 != 0 -> "24 bit"
+            config.bitsPerSample and BluetoothCodecConfig.BITS_PER_SAMPLE_16 != 0 -> "16 bit"
+            else -> null
+        }
+        return listOfNotNull(label, rate, depth).joinToString(" / ")
     }
 
     private fun buildCodecConfig(

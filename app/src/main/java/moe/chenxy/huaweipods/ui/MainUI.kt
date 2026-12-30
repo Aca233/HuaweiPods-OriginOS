@@ -81,6 +81,7 @@ import moe.chenxy.huaweipods.l2hc.HvsAssetPackManager
 import moe.chenxy.huaweipods.l2hc.HvsAssetPackPolicy
 import moe.chenxy.huaweipods.l2hc.HvsOperationResult
 import moe.chenxy.huaweipods.l2hc.HvsRuntimeStatus
+import moe.chenxy.huaweipods.l2hc.L2hcConstants
 import moe.chenxy.huaweipods.ui.dialogs.AvailableUpdateDialog
 import moe.chenxy.huaweipods.ui.dialogs.HvsAssetPackDialog
 import moe.chenxy.huaweipods.ui.dialogs.UpdatedAppDialog
@@ -236,6 +237,8 @@ internal fun MainUI(
         mutableStateOf(appConfig.multiBatteryMask and ConfigManager.MULTI_BATTERY_DTO_BIT != 0)
     }
     val l2hcEnabled = remember { mutableStateOf(appConfig.l2hcEnabled) }
+    val l2hcRuntimeCodecMode = remember { mutableStateOf(appConfig.l2hcRuntimeCodecMode) }
+    var activeCodecSummary by remember { mutableStateOf("") }
     val l2hcBitrateKbps = remember { mutableStateOf(appConfig.l2hcBitrateKbps) }
     val l2hcSampleRate96k = remember { mutableStateOf(appConfig.l2hcSampleRate96k) }
     var showHvsAssetPackDialog by remember { mutableStateOf(false) }
@@ -527,6 +530,7 @@ internal fun MainUI(
             NavigationAction.REQUEST_BLUETOOTH_STATUS_REFRESH -> {
                 // 请求底层蓝牙状态真实刷新，绝不假定已连接
                 sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_PODS_UI_INIT)
+        sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY)
                 sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_REFRESH_STATUS)
             }
             NavigationAction.NONE -> Unit
@@ -833,6 +837,19 @@ internal fun MainUI(
                         )
                     }
 
+                    HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_CHANGED -> {
+                        activeCodecSummary = intent.getStringExtra(HuaweiPodsAction.EXTRA_ACTIVE_CODEC).orEmpty()
+                        val target = intent.getStringExtra(HuaweiPodsAction.EXTRA_CODEC_TARGET)
+                        if (target == L2hcConstants.CODEC_TARGET_AAC) {
+                            l2hcRuntimeCodecMode.value = L2hcConstants.CODEC_MODE_AAC
+                        } else if (target == L2hcConstants.CODEC_TARGET_L2HC) {
+                            l2hcRuntimeCodecMode.value = L2hcConstants.CODEC_MODE_L2HC
+                        }
+                        if (!intent.getBooleanExtra(HuaweiPodsAction.EXTRA_CODEC_SWITCH_SUCCESS, true)) {
+                            Toast.makeText(context, R.string.l2hc_runtime_codec_switch_failed, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
                     BluetoothAdapter.ACTION_STATE_CHANGED,
                     BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
                         bluetoothState = readBluetoothState(context)
@@ -867,6 +884,7 @@ internal fun MainUI(
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_MODULE_BLUETOOTH_SERVICE_ALIVE)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_MODULE_MI_BLUETOOTH_SERVICE_ALIVE)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_HVS_STATUS_CHANGED)
+            addHuaweiPodsAction(HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
         }, Context.RECEIVER_EXPORTED)
@@ -877,6 +895,7 @@ internal fun MainUI(
         )
 
         sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_PODS_UI_INIT)
+        sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY)
 
         onDispose {
             sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_PODS_UI_CLOSED)
@@ -893,6 +912,7 @@ internal fun MainUI(
     LaunchedEffect(Unit) {
         while (true) {
             sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_PODS_UI_INIT)
+        sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY)
             if (!restartingScopes) {
                 sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_REFRESH_STATUS)
             }
@@ -902,6 +922,7 @@ internal fun MainUI(
 
     LaunchedEffect(selectedTab, hookConnected.value) {
         sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_PODS_UI_INIT)
+        sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY)
         if (!restartingScopes && (selectedTab == MainTab.Module || hookConnected.value)) {
             sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_REFRESH_STATUS)
         }
@@ -1129,6 +1150,7 @@ internal fun MainUI(
                     for (attempt in 0 until 20) {
                         // 探活不请求业务状态，避免重启期间触发失效 Binder 或 HFP 查询。
                         sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_PODS_UI_INIT)
+        sendBluetoothModuleBroadcast(context, HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY)
                         delay(500L)
                         if (lastBluetoothServiceAliveMs > 0L) break
                     }
@@ -1458,6 +1480,27 @@ internal fun MainUI(
                             ConfigManager.updateL2hcEnabled(prefs, xposedService, enabled)
                             broadcastConfigChanged(context, "com.android.bluetooth")
                         },
+                        l2hcRuntimeCodecMode = l2hcRuntimeCodecMode,
+                        onL2hcRuntimeCodecModeChange = { mode ->
+                            l2hcRuntimeCodecMode.value = mode
+                            ConfigManager.updateL2hcRuntimeCodecMode(prefs, xposedService, mode)
+                            val target = if (mode == L2hcConstants.CODEC_MODE_AAC) {
+                                L2hcConstants.CODEC_TARGET_AAC
+                            } else {
+                                L2hcConstants.CODEC_TARGET_L2HC
+                            }
+                            Intent(HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST).apply {
+                                putExtra(HuaweiPodsAction.EXTRA_CODEC_TARGET, target)
+                                if (connectedDeviceAddress.isNotBlank()) {
+                                    putExtra("address", connectedDeviceAddress)
+                                }
+                                setPackage("com.android.bluetooth")
+                                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                                context.sendIdentitySharingBroadcast(this)
+                            }
+                            broadcastConfigChanged(context, "com.android.bluetooth")
+                        },
+                        activeCodecSummary = activeCodecSummary,
                         l2hcBitrateKbps = l2hcBitrateKbps,
                         onL2hcBitrateKbpsChange = { kbps ->
                             l2hcBitrateKbps.value = kbps

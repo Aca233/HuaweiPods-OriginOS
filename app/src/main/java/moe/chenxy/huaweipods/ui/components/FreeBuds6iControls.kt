@@ -4,12 +4,16 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -21,16 +25,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import moe.chenxy.huaweipods.HuaweiPodsApp
 import moe.chenxy.huaweipods.R
+import moe.chenxy.huaweipods.broadcast.HuaweiPodsBroadcastTrustPolicy
+import moe.chenxy.huaweipods.config.ConfigManager
+import moe.chenxy.huaweipods.l2hc.L2hcConstants
 import moe.chenxy.huaweipods.pods.FreeBuds7Setting
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.pods.HuaweiEqualizerController
 import moe.chenxy.huaweipods.pods.HuaweiEqualizerState
 import moe.chenxy.huaweipods.pods.HuaweiSharedControlClient
 import moe.chenxy.huaweipods.pods.HuaweiSharedControlPolicy
+import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
+import moe.chenxy.huaweipods.utils.miuiStrongToast.data.sendIdentitySharingBroadcast
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 
 private data class FreeBuds6iPreset(val id: Int, val labelRes: Int)
@@ -147,6 +158,7 @@ private fun PodConnectionControls(device: BluetoothDevice, route: HuaweiDeviceRo
     val context = LocalContext.current
     val is6i = route == HuaweiDeviceRoute.HUAWEI_FREEBUDS6I
     var activeCodec by remember { mutableStateOf<String?>(null) }
+    var runtimeCodecMode by remember { mutableIntStateOf(ConfigManager.l2hcRuntimeCodecMode()) }
     var codecSerial by remember { mutableIntStateOf(0) }
     var readingCodec by remember { mutableStateOf(false) }
     var quality by remember { mutableStateOf<Boolean?>(null) }
@@ -155,14 +167,71 @@ private fun PodConnectionControls(device: BluetoothDevice, route: HuaweiDeviceRo
     var generation by remember { mutableIntStateOf(0) }
     var active by remember { mutableStateOf(false) }
 
+    DisposableEffect(context, device.address) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_CHANGED) return
+                val sender = runCatching { sentFromPackage }.getOrNull()
+                if (!HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(intent.action, sender)) return
+                val addr = intent.getStringExtra("address")
+                if (!addr.isNullOrBlank() && !addr.equals(device.address, ignoreCase = true)) return
+                intent.getStringExtra(HuaweiPodsAction.EXTRA_ACTIVE_CODEC)
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { activeCodec = it }
+                when (intent.getStringExtra(HuaweiPodsAction.EXTRA_CODEC_TARGET)) {
+                    L2hcConstants.CODEC_TARGET_AAC -> runtimeCodecMode = L2hcConstants.CODEC_MODE_AAC
+                    L2hcConstants.CODEC_TARGET_L2HC -> runtimeCodecMode = L2hcConstants.CODEC_MODE_L2HC
+                }
+            }
+        }
+        val filter = IntentFilter(HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_CHANGED)
+        runCatching { context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    fun switchCodecMode(mode: Int) {
+        runtimeCodecMode = mode
+        val prefs = context.getSharedPreferences(ConfigManager.PREFS_NAME, Context.MODE_PRIVATE)
+        ConfigManager.updateL2hcRuntimeCodecMode(prefs, HuaweiPodsApp.xposedService, mode)
+        val target = if (mode == L2hcConstants.CODEC_MODE_AAC) {
+            L2hcConstants.CODEC_TARGET_AAC
+        } else {
+            L2hcConstants.CODEC_TARGET_L2HC
+        }
+        Intent(HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST).apply {
+            putExtra(HuaweiPodsAction.EXTRA_CODEC_TARGET, target)
+            putExtra("address", device.address)
+            setPackage("com.android.bluetooth")
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            context.sendIdentitySharingBroadcast(this)
+        }
+        Intent(HuaweiPodsAction.ACTION_CONFIG_CHANGED).apply {
+            setPackage("com.android.bluetooth")
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            context.sendIdentitySharingBroadcast(this)
+        }
+    }
+
     fun readCodec() {
         if (readingCodec) return
         readingCodec = true
         val request = ++codecSerial
+        Intent(HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY).apply {
+            putExtra("address", device.address)
+            setPackage("com.android.bluetooth")
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            context.sendIdentitySharingBroadcast(this)
+        }
         HuaweiSharedControlClient.request(context, device, route, HuaweiSharedControlPolicy.CODEC_READ) { response ->
             if (!active || request != codecSerial) return@request
             readingCodec = false
             activeCodec = response?.decodeToString()?.takeIf(String::isNotBlank)
+            val current = activeCodec.orEmpty()
+            if (current.startsWith("AAC", ignoreCase = true)) {
+                runtimeCodecMode = L2hcConstants.CODEC_MODE_AAC
+            } else if (current.startsWith("L2HC", ignoreCase = true)) {
+                runtimeCodecMode = L2hcConstants.CODEC_MODE_L2HC
+            }
         }
     }
 
@@ -215,7 +284,27 @@ private fun PodConnectionControls(device: BluetoothDevice, route: HuaweiDeviceRo
     }
 
     if (!is6i) {
-        activeCodec?.let { codec ->
+        val codec = activeCodec
+        if (ConfigManager.l2hcEnabled()) {
+            val modeValues = listOf(L2hcConstants.CODEC_MODE_L2HC, L2hcConstants.CODEC_MODE_AAC)
+            val modeOptions = listOf(
+                stringResource(R.string.l2hc_runtime_codec_l2hc),
+                stringResource(R.string.l2hc_runtime_codec_aac),
+            )
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                OverlayDropdownPreference(
+                    title = stringResource(R.string.l2hc_runtime_codec_title),
+                    summary = if (!codec.isNullOrBlank()) {
+                        stringResource(R.string.l2hc_runtime_codec_summary_active, codec)
+                    } else {
+                        stringResource(R.string.l2hc_runtime_codec_summary)
+                    },
+                    items = modeOptions,
+                    selectedIndex = modeValues.indexOf(runtimeCodecMode).coerceAtLeast(0),
+                    onSelectedIndexChange = { idx -> switchCodecMode(modeValues[idx]) },
+                )
+            }
+        } else if (codec != null) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 BasicComponent(title = stringResource(R.string.freebuds6i_codec), summary = codec)
             }

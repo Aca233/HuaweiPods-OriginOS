@@ -1,6 +1,11 @@
 package moe.chenxy.huaweipods.l2hc
 
+import android.bluetooth.BluetoothCodecConfig
+import moe.chenxy.huaweipods.broadcast.HuaweiPodsBroadcastTrustPolicy
+import moe.chenxy.huaweipods.config.ConfigManager
+import moe.chenxy.huaweipods.config.ConfigManager.normalizedL2hcRuntimeCodecMode
 import moe.chenxy.huaweipods.hook.SmartAudioFreeClip2BridgeHook
+import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -174,6 +179,126 @@ class OriginOsL2hcIntegrationTest {
                 candidateName = "HUAWEI FreeClip 2",
                 activeTargetAddress = freeClipAddr,
                 hvsEnabled = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `AAC is strictly isolated from L2HC matches and Opus SW routing spoof`() {
+        val mtkIdx = L2hcConstants.CODEC_INDEX_ORIGINOS_MTK
+        assertTrue(
+            L2hcConstants.isAacRaw(
+                BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC,
+                0x00000001L,
+                "AAC",
+                mtkIdx,
+            ),
+        )
+        assertFalse(
+            L2hcConstants.matchesRaw(
+                BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC,
+                0x00000001L,
+                "AAC",
+                mtkIdx,
+            ),
+        )
+        assertFalse(
+            L2hcConstants.isAacRaw(
+                mtkIdx,
+                L2hcConstants.CODEC_ID,
+                "L2HC",
+                mtkIdx,
+            ),
+        )
+        assertFalse(
+            L2hcConstants.isAacRaw(
+                mtkIdx,
+                L2hcConstants.AUDIO_SW_ROUTING_CODEC_ID,
+                "L2HC",
+                mtkIdx,
+            ),
+        )
+    }
+
+    @Test
+    fun `L2hcAutoSelectPolicy supports repeatable L2HC-AAC-L2HC switching without bounce-back`() {
+        val policy = L2hcAutoSelectPolicy()
+        val addr = "AA:BB:CC:DD:EE:01"
+
+        // Default: L2HC auto-select allowed.
+        assertFalse(policy.isSuppressed(addr))
+        assertFalse(policy.isRuntimePreferAac())
+
+        // In-app runtime switch to original AAC: suppressed across disconnect/reconnect.
+        policy.setRuntimePreferAac(true)
+        assertTrue(policy.isRuntimePreferAac())
+        assertTrue(policy.isSuppressed(addr))
+        policy.onDisconnected(addr)
+        assertTrue(policy.isRuntimePreferAac())
+        assertTrue(policy.isSuppressed(addr))
+
+        // User switches back to L2HC in Developer Options: clears runtimePreferAac and suppression.
+        policy.onExternalCodecPreference(
+            address = addr,
+            codecType = L2hcConstants.CODEC_INDEX_ORIGINOS_MTK,
+            hasExtendedCodecType = true,
+            isL2hc = true,
+        )
+        assertFalse(policy.isRuntimePreferAac())
+        assertFalse(policy.isSuppressed(addr))
+
+        // Repeat switch to AAC via Developer Options -> suppressed -> switch back via app -> allowed.
+        policy.onExternalCodecPreference(
+            address = addr,
+            codecType = BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC,
+            hasExtendedCodecType = true,
+            isL2hc = false,
+        )
+        assertTrue(policy.isSuppressed(addr))
+        policy.setRuntimePreferAac(false)
+        assertFalse(policy.isSuppressed(addr))
+    }
+
+    @Test
+    fun `runtime codec switch IPC and ConfigManager normalization are fail-closed`() {
+        assertEquals(L2hcConstants.CODEC_MODE_L2HC, 0.normalizedL2hcRuntimeCodecMode())
+        assertEquals(L2hcConstants.CODEC_MODE_AAC, 1.normalizedL2hcRuntimeCodecMode())
+        assertEquals(L2hcConstants.CODEC_MODE_L2HC, 99.normalizedL2hcRuntimeCodecMode())
+
+        assertTrue(
+            HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+                HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST,
+                HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP,
+            ),
+        )
+        assertFalse(
+            HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+                HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST,
+                HuaweiPodsBroadcastTrustPolicy.PACKAGE_SMART_AUDIO,
+            ),
+        )
+        assertFalse(
+            HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+                HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST,
+                HuaweiPodsBroadcastTrustPolicy.PACKAGE_SYSTEMUI,
+            ),
+        )
+        assertTrue(
+            HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+                HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY,
+                HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP,
+            ),
+        )
+        assertTrue(
+            HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+                HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_CHANGED,
+                HuaweiPodsBroadcastTrustPolicy.PACKAGE_BLUETOOTH,
+            ),
+        )
+        assertFalse(
+            HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+                HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_CHANGED,
+                HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP,
             ),
         )
     }

@@ -23,6 +23,12 @@ internal object L2hcConstants {
     const val BITRATE_640 = 640
     const val BITRATE_960 = 960
 
+    const val CODEC_MODE_L2HC = 0
+    const val CODEC_MODE_AAC = 1
+    const val CODEC_TARGET_L2HC = "l2hc"
+    const val CODEC_TARGET_AAC = "aac"
+    const val CODEC_TARGET_OTHER = "other"
+
     const val SAMPLE_RATE_48K = 48000
     const val SAMPLE_RATE_96K = 96000
 
@@ -70,5 +76,22 @@ internal object L2hcConstants {
         val extId = codecId(ext)
         val extName = ext?.codecName
         return matchesRaw(config.codecType, extId, extName)
+    }
+
+    fun isAacRaw(
+        actualType: Int,
+        actualCodecId: Long,
+        actualName: String?,
+        expectedL2hcIndex: Int = activeCodecIndex(),
+    ): Boolean {
+        if (matchesRaw(actualType, actualCodecId, actualName, expectedL2hcIndex)) return false
+        return actualType == BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC ||
+            "AAC".equals(actualName, ignoreCase = true)
+    }
+
+    fun isAac(config: BluetoothCodecConfig?): Boolean {
+        if (config == null) return false
+        val ext = extendedCodecType(config)
+        return isAacRaw(config.codecType, codecId(ext), ext?.codecName)
     }
 }

@@ -279,12 +279,34 @@ object L2hcHvsController {
                 disableFailClosed(hostContext, device, "codec_state_inactive")
             }
         } else if (!isL2hc) {
+            spatialSyncPending = false
             trackingReady = false; followQueued = false; modeGeneration++
             pendingSpatialDone?.invoke(false); pendingSpatialDone = null
+            L2hcNative.setHvsEnabled(false)
             L2hcNative.setHvsMode(2)
             stopPlaybackMonitor()
             imuPolicy.onDisconnected()
+            hostContext?.let(::broadcastStatus)
         }
+    }
+
+    /**
+     * Gracefully exits phone-side HVS 1.5 rendering before an active L2HC device switches back to
+     * original AAC, so native HVS never lingers across codec switches and SmartAudio / earbud
+     * onboard spatial audio works cleanly on AAC.
+     */
+    fun suspendForAacSwitch(device: BluetoothDevice?) {
+        val addr = device?.address
+        if (addr != null && targetAddr != null && !isTargetAddress(addr)) return
+        spatialSyncPending = false
+        targetL2hcActive = false
+        trackingReady = false; followQueued = false; modeGeneration++
+        pendingSpatialDone?.invoke(false); pendingSpatialDone = null
+        L2hcNative.setHvsEnabled(false)
+        L2hcNative.setHvsMode(2)
+        stopPlaybackMonitor()
+        imuPolicy.onDisconnected()
+        hostContext?.let(::broadcastStatus)
     }
 
     fun onDeviceDisconnected(address: String?) {

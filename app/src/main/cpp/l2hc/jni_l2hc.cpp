@@ -30,6 +30,14 @@ Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetEnabled(JNIEnv*, jclass, jbo
 }
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetSelectAllowed(JNIEnv*, jclass,
+                                                                  jboolean allowed) {
+    const bool on = allowed == JNI_TRUE;
+    port::set_l2hc_select_allowed(on);
+    port::info("l2hc_select_allowed", on ? 1 : 0, 0);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
 Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetQualityMode(JNIEnv*, jclass, jint mode) {
     l2hc::set_quality_mode(static_cast<uint32_t>(mode));
     port::info("l2hc_quality_mode", mode, 0);
@@ -104,11 +112,12 @@ extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jstring JNICAL
 Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeGetStats(JNIEnv* env, jclass) {
     char buf[256];
     snprintf(buf, sizeof(buf),
-             "installed=%d mtk=%d syms=%d bound=%d echo=%d bitrate=%u vendor_src=%d hvs=%d/%d(%s) hvs_src=%d hid_root=%d",
+             "installed=%d mtk=%d syms=%d bound=%d sel=%d echo=%d bitrate=%u vendor_src=%d hvs=%d/%d(%s) hvs_src=%d hid_root=%d",
              port::is_stack_installed() ? 1 : 0,
              port::is_mtk_stack() ? 1 : 0,
              port::resolved_symbol_count(),
              port::is_encoder_bound() ? 1 : 0,
+             port::l2hc_select_allowed() ? 1 : 0,
              l2hc::echo::is_enabled() ? 1 : 0,
              l2hc::active_bitrate_kbps(),
              l2hc::vendor_source(),

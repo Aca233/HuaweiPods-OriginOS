@@ -58,6 +58,9 @@ fun SettingsPage(
     onMoreClickActionChange: (Int) -> Unit = {},
     l2hcEnabled: MutableState<Boolean> = mutableStateOf(true),
     onL2hcEnabledChange: (Boolean) -> Unit = {},
+    l2hcRuntimeCodecMode: MutableState<Int> = mutableStateOf(L2hcConstants.CODEC_MODE_L2HC),
+    onL2hcRuntimeCodecModeChange: (Int) -> Unit = {},
+    activeCodecSummary: String = "",
     l2hcBitrateKbps: MutableState<Int> = mutableStateOf(L2hcConstants.BITRATE_ADAPTIVE),
     onL2hcBitrateKbpsChange: (Int) -> Unit = {},
     l2hcSampleRate96k: MutableState<Boolean> = mutableStateOf(false),
@@ -101,6 +104,14 @@ fun SettingsPage(
         stringResource(R.string.click_action_module),
         stringResource(R.string.click_action_smart_audio),
         stringResource(R.string.click_action_system_settings),
+    )
+    val l2hcRuntimeCodecValues = listOf(
+        L2hcConstants.CODEC_MODE_L2HC,
+        L2hcConstants.CODEC_MODE_AAC,
+    )
+    val l2hcRuntimeCodecOptions = listOf(
+        stringResource(R.string.l2hc_runtime_codec_l2hc),
+        stringResource(R.string.l2hc_runtime_codec_aac),
     )
     val l2hcBitrateValues = listOf(
         L2hcConstants.BITRATE_ADAPTIVE,
@@ -267,6 +278,17 @@ fun SettingsPage(
                 onCheckedChange = onL2hcEnabledChange,
             )
             if (l2hcEnabled.value) {
+                OverlayDropdownPreference(
+                    title = stringResource(R.string.l2hc_runtime_codec_title),
+                    summary = if (activeCodecSummary.isNotBlank()) {
+                        stringResource(R.string.l2hc_runtime_codec_summary_active, activeCodecSummary)
+                    } else {
+                        stringResource(R.string.l2hc_runtime_codec_summary)
+                    },
+                    items = l2hcRuntimeCodecOptions,
+                    selectedIndex = l2hcRuntimeCodecValues.indexOf(l2hcRuntimeCodecMode.value).coerceAtLeast(0),
+                    onSelectedIndexChange = { onL2hcRuntimeCodecModeChange(l2hcRuntimeCodecValues[it]) },
+                )
                 OverlayDropdownPreference(
                     title = stringResource(R.string.l2hc_bitrate),
                     summary = stringResource(R.string.l2hc_bitrate_summary),

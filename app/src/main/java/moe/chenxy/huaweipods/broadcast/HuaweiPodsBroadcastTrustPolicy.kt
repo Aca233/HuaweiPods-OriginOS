@@ -153,6 +153,8 @@ object HuaweiPodsBroadcastTrustPolicy {
             HuaweiPodsAction.ACTION_CANCEL_PODS_NOTIFICATION,
             HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD,
             HuaweiPodsAction.ACTION_HVS_STATUS_QUERY,
+            HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST,
+            HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY,
             HuaweiPodsAction.ACTION_GET_PODS_MAC ->
                 BroadcastActionDomain.APP_CONTROL
 
@@ -178,6 +180,7 @@ object HuaweiPodsBroadcastTrustPolicy {
             HuaweiPodsAction.ACTION_MODULE_MI_BLUETOOTH_SERVICE_ALIVE,
             HuaweiPodsAction.ACTION_COLOROS_POPUP_HOST_READY,
             HuaweiPodsAction.ACTION_HVS_STATUS_CHANGED,
+            HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_CHANGED,
             HuaweiPodsAction.ACTION_PODS_MAC_RECEIVED,
             HuaweiPodsAction.ACTION_SHOW_PODS_UI ->
                 BroadcastActionDomain.BLUETOOTH_STATE
@@ -223,6 +226,8 @@ object HuaweiPodsBroadcastTrustPolicy {
         if (action.isNullOrBlank()) return false
         if (action == HuaweiPodsAction.ACTION_SHARED_CONTROL_REQUEST) return senderPackage == PACKAGE_APP
         if (action == HuaweiPodsAction.ACTION_HVS_ASSETS_RELOAD) return senderPackage == PACKAGE_APP
+        if (action == HuaweiPodsAction.ACTION_L2HC_CODEC_SWITCH_REQUEST) return senderPackage == PACKAGE_APP
+        if (action == HuaweiPodsAction.ACTION_L2HC_CODEC_STATE_QUERY) return senderPackage == PACKAGE_APP
         return when (resolveDomain(action)) {
             BroadcastActionDomain.APP_CONTROL ->
                 isTrustedAppControlSender(senderPackage) ||

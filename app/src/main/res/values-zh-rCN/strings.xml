@@ -269,8 +269,14 @@
     <string name="onboarding_ready_group">遇到问题或需要反馈，请在 GitHub Issues 提交：ByteJuno/HuaweiPods-ColorOS</string>
     <string name="huawei_equalizer_title">自定义均衡器</string>
     <string name="huawei_equalizer_summary">编辑前会先读取耳机当前曲线</string>
-    <string name="l2hc_enabled">启用 L2HC 2.0 编码（实验性）</string>
-    <string name="l2hc_enabled_summary">向系统蓝牙注入华为 L2HC 2.0 编解码（完全生效或关闭建议重启手机；部分机型如 FreeClip 2 在 L2HC 下可能与空间音频互斥，可在开发者选项临时切回 AAC）</string>
+    <string name="l2hc_enabled">启用 L2HC 2.0 模块注入（底层 Hook）</string>
+    <string name="l2hc_enabled_summary">向系统蓝牙注入华为 L2HC 2.0 编解码（彻底卸载底层 Hook 需重启蓝牙或手机；日常可在下方「运行时音频编码」免重启实时在 L2HC 2.0 与原版 AAC 之间往返切换）</string>
+    <string name="l2hc_runtime_codec_title">运行时音频编码（免重启切换）</string>
+    <string name="l2hc_runtime_codec_summary">实时在 L2HC 2.0 与原版 AAC 之间往返切换并跨重连记住偏好；切回原版 AAC 自动优雅退出 HVS 1.5 并恢复原厂硬件卸载 AAC</string>
+    <string name="l2hc_runtime_codec_summary_active">当前：%1$s · 点击可免重启在 L2HC 2.0 与原版 AAC 间切换</string>
+    <string name="l2hc_runtime_codec_l2hc">L2HC 2.0（高清无损）</string>
+    <string name="l2hc_runtime_codec_aac">原版 AAC（原厂兼容/独立空间音频）</string>
+    <string name="l2hc_runtime_codec_switch_failed">当前无法切换音频编码，请确认耳机已连接</string>
     <string name="l2hc_bitrate">L2HC 码率档位</string>
     <string name="l2hc_bitrate_summary">选择自适应码率或锁定目标码率</string>
     <string name="l2hc_bitrate_adaptive">自适应码率（推荐）</string>

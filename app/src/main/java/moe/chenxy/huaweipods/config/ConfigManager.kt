@@ -26,6 +26,7 @@ data class AppConfig(
     val multiBatteryMask: Int = 0,
     val bottomPopupEnabled: Boolean = false,
     val l2hcEnabled: Boolean = true,
+    val l2hcRuntimeCodecMode: Int = L2hcConstants.CODEC_MODE_L2HC,
     val l2hcBitrateKbps: Int = L2hcConstants.BITRATE_ADAPTIVE,
     val l2hcSampleRate96k: Boolean = false,
     val wearRemoveMediaAction: Int = ConfigManager.WEAR_REMOVE_SWITCH_TO_SPEAKER,
@@ -45,6 +46,7 @@ object ConfigManager {
     const val PREF_KEY_MULTI_BATTERY_MASK = "multi_battery_mask"
     const val PREF_KEY_BOTTOM_POPUP_ENABLED = "bottom_popup_enabled"
     const val PREF_KEY_L2HC_ENABLED = "l2hc_enabled"
+    const val PREF_KEY_L2HC_RUNTIME_CODEC_MODE = "l2hc_runtime_codec_mode"
     const val PREF_KEY_L2HC_BITRATE_KBPS = "l2hc_bitrate_kbps"
     const val PREF_KEY_L2HC_SAMPLE_RATE_96K = "l2hc_sample_rate_96k"
     const val PREF_KEY_WEAR_REMOVE_MEDIA_ACTION = "wear_remove_media_action"
@@ -118,6 +120,8 @@ object ConfigManager {
 
     fun l2hcEnabled(): Boolean = current().l2hcEnabled
 
+    fun l2hcRuntimeCodecMode(): Int = current().l2hcRuntimeCodecMode.normalizedL2hcRuntimeCodecMode()
+
     fun l2hcBitrateKbps(): Int = current().l2hcBitrateKbps
 
     fun l2hcSampleRate96k(): Boolean = current().l2hcSampleRate96k
@@ -184,6 +188,18 @@ object ConfigManager {
         enabled: Boolean,
     ) {
         save(prefs, service, current().copy(l2hcEnabled = enabled))
+    }
+
+    fun updateL2hcRuntimeCodecMode(
+        prefs: SharedPreferences,
+        service: XposedService?,
+        mode: Int,
+    ) {
+        save(
+            prefs,
+            service,
+            current().copy(l2hcRuntimeCodecMode = mode.normalizedL2hcRuntimeCodecMode()),
+        )
     }
 
     fun updateL2hcBitrateKbps(
@@ -261,6 +277,7 @@ object ConfigManager {
             .putInt(PREF_KEY_MULTI_BATTERY_MASK, config.multiBatteryMask)
             .putBoolean(PREF_KEY_BOTTOM_POPUP_ENABLED, config.bottomPopupEnabled)
             .putBoolean(PREF_KEY_L2HC_ENABLED, config.l2hcEnabled)
+            .putInt(PREF_KEY_L2HC_RUNTIME_CODEC_MODE, config.l2hcRuntimeCodecMode)
             .putInt(PREF_KEY_L2HC_BITRATE_KBPS, config.l2hcBitrateKbps)
             .putBoolean(PREF_KEY_L2HC_SAMPLE_RATE_96K, config.l2hcSampleRate96k)
             .putInt(PREF_KEY_WEAR_REMOVE_MEDIA_ACTION, config.wearRemoveMediaAction)
@@ -293,6 +310,7 @@ object ConfigManager {
         val directMultiBatteryMask = prefs.getInt(PREF_KEY_MULTI_BATTERY_MASK, Int.MIN_VALUE)
         val directBottomPopupEnabled = prefs.booleanOrNull(PREF_KEY_BOTTOM_POPUP_ENABLED)
         val directL2hcEnabled = prefs.booleanOrNull(PREF_KEY_L2HC_ENABLED)
+        val directL2hcRuntimeCodecMode = prefs.getInt(PREF_KEY_L2HC_RUNTIME_CODEC_MODE, Int.MIN_VALUE)
         val directL2hcBitrateKbps = prefs.getInt(PREF_KEY_L2HC_BITRATE_KBPS, Int.MIN_VALUE)
         val directL2hcSampleRate96k = prefs.booleanOrNull(PREF_KEY_L2HC_SAMPLE_RATE_96K)
         val directWearRemoveMediaAction = prefs.getInt(PREF_KEY_WEAR_REMOVE_MEDIA_ACTION, Int.MIN_VALUE)
@@ -313,6 +331,8 @@ object ConfigManager {
             multiBatteryMask = directMultiBatteryMask.takeIf { it != Int.MIN_VALUE } ?: config.multiBatteryMask,
             bottomPopupEnabled = directBottomPopupEnabled ?: config.bottomPopupEnabled,
             l2hcEnabled = directL2hcEnabled ?: config.l2hcEnabled,
+            l2hcRuntimeCodecMode = directL2hcRuntimeCodecMode.takeIf { it != Int.MIN_VALUE }
+                ?: config.l2hcRuntimeCodecMode,
             l2hcBitrateKbps = directL2hcBitrateKbps.takeIf { it != Int.MIN_VALUE } ?: config.l2hcBitrateKbps,
             l2hcSampleRate96k = directL2hcSampleRate96k ?: config.l2hcSampleRate96k,
             wearRemoveMediaAction = directWearRemoveMediaAction.takeIf { it != Int.MIN_VALUE }
@@ -325,6 +345,7 @@ object ConfigManager {
         notificationClickAction = notificationClickAction.normalizedNotificationClickAction(),
         moreClickAction = moreClickAction.normalizedMoreClickAction(),
         multiBatteryMask = multiBatteryMask and MULTI_BATTERY_MASK_MAX,
+        l2hcRuntimeCodecMode = l2hcRuntimeCodecMode.normalizedL2hcRuntimeCodecMode(),
         l2hcBitrateKbps = l2hcBitrateKbps.normalizedL2hcBitrateKbps(),
         wearRemoveMediaAction = wearRemoveMediaAction.normalizedWearRemoveMediaAction(),
     )
@@ -332,6 +353,11 @@ object ConfigManager {
     internal fun Int.normalizedWearRemoveMediaAction(): Int = when (this) {
         WEAR_REMOVE_PAUSE_MEDIA -> WEAR_REMOVE_PAUSE_MEDIA
         else -> WEAR_REMOVE_SWITCH_TO_SPEAKER
+    }
+
+    internal fun Int.normalizedL2hcRuntimeCodecMode(): Int = when (this) {
+        L2hcConstants.CODEC_MODE_AAC -> L2hcConstants.CODEC_MODE_AAC
+        else -> L2hcConstants.CODEC_MODE_L2HC
     }
 
     internal fun Int.normalizedL2hcBitrateKbps(): Int = when (this) {
@@ -421,6 +447,12 @@ object ConfigManager {
             }
             if (oldConfig.l2hcEnabled != newConfig.l2hcEnabled) {
                 add("l2hcEnabled=${oldConfig.l2hcEnabled}->${newConfig.l2hcEnabled}")
+            }
+            if (oldConfig.l2hcRuntimeCodecMode != newConfig.l2hcRuntimeCodecMode) {
+                add(
+                    "l2hcRuntimeCodecMode=${oldConfig.l2hcRuntimeCodecMode}->" +
+                        newConfig.l2hcRuntimeCodecMode,
+                )
             }
             if (oldConfig.l2hcBitrateKbps != newConfig.l2hcBitrateKbps) {
                 add("l2hcBitrateKbps=${oldConfig.l2hcBitrateKbps}->${newConfig.l2hcBitrateKbps}")
