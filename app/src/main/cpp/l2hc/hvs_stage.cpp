@@ -172,9 +172,14 @@ bool make_asset_path(const char* dir, const char* name, char* out, size_t capaci
 
 // 整组校验：HRTF/reverb/config 与 25 个 room 必须同时存在且大小正确；
 // 任何一项失败都视为整组不可用，按 fail-closed 处理。
-bool validate_group_assets_locked(const char* dir) {
+bool validate_group_assets_locked(const char* dir, bool report_fault = true,
+                                  int* fault_out = nullptr) {
+    auto record_fault = [&](int code) {
+        if (fault_out) *fault_out = code;
+        if (report_fault) set_fault_locked(code);
+    };
     if (!dir || !dir[0]) {
-        set_fault_locked(kFaultAssetMissing);
+        record_fault(kFaultAssetMissing);
         return false;
     }
     const char* const required[] = {"hrtfConfig.bin", "reverbConfig.bin", "hvs_config.xml"};
@@ -183,8 +188,10 @@ bool validate_group_assets_locked(const char* dir) {
         long size = 0;
         if (!make_asset_path(dir, name, path, sizeof(path)) ||
             !file_size(path, &size) || size <= 0) {
-            HVS_LOGW("stage=hvs event=asset_missing name=%s dir=%s", name, dir);
-            set_fault_locked(kFaultAssetMissing);
+            if (report_fault) {
+                HVS_LOGW("stage=hvs event=asset_missing name=%s dir=%s", name, dir);
+            }
+            record_fault(kFaultAssetMissing);
             return false;
         }
     }
@@ -194,13 +201,17 @@ bool validate_group_assets_locked(const char* dir) {
         snprintf(name, sizeof(name), "room_%02d.bin", r);
         long size = 0;
         if (!make_asset_path(dir, name, path, sizeof(path)) || !file_size(path, &size)) {
-            HVS_LOGW("stage=hvs event=asset_missing name=%s dir=%s", name, dir);
-            set_fault_locked(kFaultAssetMissing);
+            if (report_fault) {
+                HVS_LOGW("stage=hvs event=asset_missing name=%s dir=%s", name, dir);
+            }
+            record_fault(kFaultAssetMissing);
             return false;
         }
         if (size != static_cast<long>(kBlobSize)) {
-            HVS_LOGW("stage=hvs event=room_size_bad room=%d size=%ld dir=%s", r, size, dir);
-            set_fault_locked(kFaultRoomSizeBad);
+            if (report_fault) {
+                HVS_LOGW("stage=hvs event=room_size_bad room=%d size=%ld dir=%s", r, size, dir);
+            }
+            record_fault(kFaultRoomSizeBad);
             return false;
         }
     }
@@ -244,21 +255,25 @@ bool check_lib_path_accessible(const char* lib_path, bool external) {
     return access(lib_path, R_OK) == 0 && file_size(lib_path, &lib_size) && lib_size > 0;
 }
 
-bool probe_group_locked(int group) {
+bool probe_group_locked(int group, bool report_fault = true, int* fault_out = nullptr) {
+    auto record_fault = [&](int code) {
+        if (fault_out) *fault_out = code;
+        if (report_fault) set_fault_locked(code);
+    };
     const bool external = (group == kSourceExternal);
     char lib_path[512] = {0};
     const char* asset_dir = external ? kExternalAssetDir : kBuiltinAssetDir;
     if (external) {
         snprintf(lib_path, sizeof(lib_path), "%s", kExternalLibPath);
     } else if (!sibling_path("libaudio_hvs_1_5.so", lib_path, sizeof(lib_path))) {
-        set_fault_locked(kFaultLibUnavailable);
+        record_fault(kFaultLibUnavailable);
         return false;
     }
     if (!check_lib_path_accessible(lib_path, external)) {
-        set_fault_locked(kFaultLibUnavailable);
+        record_fault(kFaultLibUnavailable);
         return false;
     }
-    if (!validate_group_assets_locked(asset_dir)) {
+    if (!validate_group_assets_locked(asset_dir, report_fault, fault_out)) {
         return false;
     }
     // Never mix an already-loaded library from a different source group.
@@ -267,6 +282,7 @@ bool probe_group_locked(int group) {
         close_locked();
     }
     if (!g_lib && !load_library_path_locked(lib_path, external)) {
+        if (fault_out) *fault_out = kFaultLibUnavailable;
         return false;
     }
     g_source.store(group, std::memory_order_release);
@@ -276,9 +292,16 @@ bool probe_group_locked(int group) {
 
 // External-first (/data/misc/bluetooth/), falling back to APK-bundled sibling .so +
 // /data/misc/bluetooth/hvs_builtin. Never mixes external and builtin sets (fail-closed).
+// Probe external and builtin silently first so normal builtin fallback does not emit
+// transient LIB_UNAVAILABLE / fault_cleared log spam on every status query.
 bool probe_external_locked() {
-    if (probe_group_locked(kSourceExternal)) return true;
-    if (probe_group_locked(kSourceBuiltin)) return true;
+    int ext_fault = kFaultNone;
+    if (probe_group_locked(kSourceExternal, /*report_fault=*/false, &ext_fault)) return true;
+    int builtin_fault = kFaultNone;
+    if (probe_group_locked(kSourceBuiltin, /*report_fault=*/false, &builtin_fault)) return true;
+    const int reported = (builtin_fault != kFaultNone) ? builtin_fault :
+        (ext_fault != kFaultNone ? ext_fault : kFaultLibUnavailable);
+    set_fault_locked(reported);
     if (!g_enabled.load(std::memory_order_acquire) && g_lib) close_locked();
     g_source.store(kSourceNone, std::memory_order_release);
     return false;

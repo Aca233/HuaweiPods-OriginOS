@@ -1100,9 +1100,31 @@ object HuaweiHfpController {
         isActiveFreeClip2Address(address) && observedAt >= smartAudioRelaySessionStartedAt
 
     internal fun publishHvsSpatialState() {
-        sendFreeClip2AudioState(FreeClip2AudioState(
-            mode = L2hcHvsController.currentSpatialMode(), scene = L2hcHvsController.currentSpatialScene(),
-        ))
+        mainHandler.post {
+            val update = FreeClip2AudioState(
+                mode = L2hcHvsController.currentSpatialMode(),
+                scene = L2hcHvsController.currentSpatialScene(),
+            )
+            val merged = synchronized(sessionStateLock) {
+                freeClip2AudioStateTracker.acceptExternalConfirmation(update)
+            } ?: update
+            sendFreeClip2AudioState(merged)
+        }
+    }
+
+    internal fun onHvsSpatialSuspended(address: String?) {
+        mainHandler.post {
+            if (!isActiveFreeClip2Address(address)) return@post
+            val update = FreeClip2AudioState(
+                mode = FreeClip2SpatialAudioMode.OFF,
+                scene = L2hcHvsController.currentSpatialScene(),
+            )
+            val merged = synchronized(sessionStateLock) {
+                freeClip2AudioStateTracker.acceptExternalConfirmation(update)
+            } ?: update
+            sendFreeClip2AudioState(merged)
+            requestFreeClip2AudioState(force = true)
+        }
     }
 
     internal fun onOfficialHvsControl(address: String, mode: Int, room: Int) {

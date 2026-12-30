@@ -5,6 +5,11 @@ import moe.chenxy.huaweipods.broadcast.HuaweiPodsBroadcastTrustPolicy
 import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.config.ConfigManager.normalizedL2hcRuntimeCodecMode
 import moe.chenxy.huaweipods.hook.SmartAudioFreeClip2BridgeHook
+import moe.chenxy.huaweipods.pods.FreeClip2AudioState
+import moe.chenxy.huaweipods.pods.FreeClip2AudioStateTracker
+import moe.chenxy.huaweipods.pods.FreeClip2SpatialAudioMode
+import moe.chenxy.huaweipods.pods.FreeClip2SpatialScene
+import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -301,5 +306,181 @@ class OriginOsL2hcIntegrationTest {
                 HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP,
             ),
         )
+    }
+
+    @Test
+    fun `HEAD_TRACKING completes write immediately when paused or single-ear and awaits IMU only when active`() {
+        // FIXED mode always completes immediately after earbud independent-OFF verification.
+        assertTrue(
+            L2hcHvsController.shouldCompletePendingWriteAfterVerify(
+                hvsMode = 2,
+                streamActive = true,
+                canStartFollow = true,
+            ),
+        )
+        // HEAD_TRACKING when paused (streamActive = false) must NOT hang pending write.
+        assertTrue(
+            L2hcHvsController.shouldCompletePendingWriteAfterVerify(
+                hvsMode = 1,
+                streamActive = false,
+                canStartFollow = true,
+            ),
+        )
+        // HEAD_TRACKING when only 1 bud worn (canStartFollow = false) must NOT hang pending write.
+        assertTrue(
+            L2hcHvsController.shouldCompletePendingWriteAfterVerify(
+                hvsMode = 1,
+                streamActive = true,
+                canStartFollow = false,
+            ),
+        )
+        // HEAD_TRACKING while playing AND both buds worn defers completion to IMU follow verification.
+        assertFalse(
+            L2hcHvsController.shouldCompletePendingWriteAfterVerify(
+                hvsMode = 1,
+                streamActive = true,
+                canStartFollow = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `UI spatial mode keeps HEAD_TRACKING in standby while SmartAudio renderer mode stays honest`() {
+        // Active HVS in HEAD_TRACKING standby (trackingReady = false):
+        // App/Control Center/Atomic Island UI sees HEAD_TRACKING; SmartAudio renderer telemetry sees FIXED.
+        assertEquals(
+            FreeClip2SpatialAudioMode.HEAD_TRACKING,
+            L2hcHvsController.resolveSpatialModeForUi(
+                hvsEnabled = true,
+                nativeActive = true,
+                hvsMode = 1,
+            ),
+        )
+        assertEquals(
+            FreeClip2SpatialAudioMode.FIXED,
+            L2hcHvsController.resolveConfirmedRendererSpatialMode(
+                hvsEnabled = true,
+                nativeActive = true,
+                hvsMode = 1,
+                trackingReady = false,
+            ),
+        )
+        // Once IMU motion confirms trackingReady = true, both report HEAD_TRACKING.
+        assertEquals(
+            FreeClip2SpatialAudioMode.HEAD_TRACKING,
+            L2hcHvsController.resolveConfirmedRendererSpatialMode(
+                hvsEnabled = true,
+                nativeActive = true,
+                hvsMode = 1,
+                trackingReady = true,
+            ),
+        )
+        // When suspended for AAC switch or disconnected (nativeActive = false), both report OFF.
+        assertEquals(
+            FreeClip2SpatialAudioMode.OFF,
+            L2hcHvsController.resolveSpatialModeForUi(
+                hvsEnabled = true,
+                nativeActive = false,
+                hvsMode = 1,
+            ),
+        )
+        assertEquals(
+            FreeClip2SpatialAudioMode.OFF,
+            L2hcHvsController.resolveConfirmedRendererSpatialMode(
+                hvsEnabled = true,
+                nativeActive = false,
+                hvsMode = 1,
+                trackingReady = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `onL2hcCodecState candidate check rejects unrelated L2HC devices even with FreeClip target set`() {
+        val freeClipAddr = "AA:BB:CC:DD:EE:01"
+        val freeBudsAddr = "11:22:33:44:55:66"
+
+        // Unrelated FreeBuds Pro 5 L2HC device MUST be rejected and never hijack targetAddr.
+        assertFalse(
+            L2hcHvsController.isHvsCodecStateCandidate(
+                candidateAddress = freeBudsAddr,
+                candidateRoute = HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5,
+                candidateName = "HUAWEI FreeBuds Pro 5",
+                activeTargetAddress = freeClipAddr,
+            ),
+        )
+        // Unrelated unknown L2HC device MUST be rejected.
+        assertFalse(
+            L2hcHvsController.isHvsCodecStateCandidate(
+                candidateAddress = freeBudsAddr,
+                candidateRoute = HuaweiDeviceRoute.UNSUPPORTED,
+                candidateName = "Sony WH-1000XM5",
+                activeTargetAddress = freeClipAddr,
+            ),
+        )
+        // Exact FreeClip 2 MAC matches even if user customized Bluetooth device name.
+        assertTrue(
+            L2hcHvsController.isHvsCodecStateCandidate(
+                candidateAddress = freeClipAddr.lowercase(),
+                candidateRoute = HuaweiDeviceRoute.UNSUPPORTED,
+                candidateName = "My Custom Earbuds",
+                activeTargetAddress = freeClipAddr,
+            ),
+        )
+        // Newly connected FreeClip 2 matches by its own verified route/name.
+        assertTrue(
+            L2hcHvsController.isHvsCodecStateCandidate(
+                candidateAddress = "AA:BB:CC:DD:EE:FF",
+                candidateRoute = HuaweiDeviceRoute.HUAWEI_FREECLIP2,
+                candidateName = "HUAWEI FreeClip 2",
+                activeTargetAddress = freeClipAddr,
+            ),
+        )
+    }
+
+    @Test
+    fun `FreeClip2AudioStateTracker syncs cleanly across L2HC-AAC suspend and L2HC auto-restore`() {
+        val tracker = FreeClip2AudioStateTracker()
+        // 1. User enables HVS HEAD_TRACKING while on L2HC.
+        val token = tracker.beginWrite(
+            FreeClip2AudioState(mode = FreeClip2SpatialAudioMode.HEAD_TRACKING),
+            nowMs = 1_000L,
+        )
+        assertNotNull(token)
+        val confirmedHvs = tracker.acceptWriteConfirmation(
+            token!!,
+            FreeClip2AudioState(
+                mode = FreeClip2SpatialAudioMode.HEAD_TRACKING,
+                scene = FreeClip2SpatialScene.CINEMA,
+            ),
+        )
+        assertEquals(FreeClip2SpatialAudioMode.HEAD_TRACKING, confirmedHvs?.mode)
+
+        // 2. User switches L2HC -> Original AAC: onHvsSpatialSuspended clears stale HVS mode immediately
+        //    and issues a fresh query for real AAC onboard state.
+        val suspended = tracker.acceptExternalConfirmation(
+            FreeClip2AudioState(
+                mode = FreeClip2SpatialAudioMode.OFF,
+                scene = FreeClip2SpatialScene.CINEMA,
+            ),
+        )
+        assertEquals(FreeClip2SpatialAudioMode.OFF, suspended?.mode)
+        val aacQuery = tracker.beginQuery()
+        val aacReadback = tracker.acceptQuery(
+            aacQuery,
+            FreeClip2AudioState(mode = FreeClip2SpatialAudioMode.FIXED),
+        )
+        assertEquals(FreeClip2SpatialAudioMode.FIXED, aacReadback?.mode)
+
+        // 3. User switches AAC -> L2HC: reconnect auto-restore calls publishHvsSpatialState()
+        //    which publishes the restored HVS mode back into tracker + UI.
+        val restored = tracker.acceptExternalConfirmation(
+            FreeClip2AudioState(
+                mode = FreeClip2SpatialAudioMode.HEAD_TRACKING,
+                scene = FreeClip2SpatialScene.CINEMA,
+            ),
+        )
+        assertEquals(FreeClip2SpatialAudioMode.HEAD_TRACKING, restored?.mode)
+        assertEquals(FreeClip2SpatialScene.CINEMA, restored?.scene)
     }
 }
