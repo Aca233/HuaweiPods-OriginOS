@@ -50,7 +50,7 @@
     <string name="freeclip2_settings_unknown">Headset state unavailable. Refresh to retry.</string>
     <string name="freeclip2_write_unconfirmed">Could not confirm the setting. Refresh headset state and retry.</string>
     <string name="freeclip2_connection_lock_title">Lock current connection</string>
-    <string name="freeclip2_connection_lock_hint">When locked to another host (such as a PC), ColorOS automatically routes phone media, calls, and recording to the speaker and built-in mic.</string>
+    <string name="freeclip2_connection_lock_hint">When locked to another host (such as a PC), OriginOS automatically routes phone media, calls, and recording to the speaker and built-in mic.</string>
     <string name="freeclip2_connection_lock_summary_remote">Locked to %1$s · phone routed to speaker</string>
     <string name="freeclip2_connection_lock_summary_locked">Locked to %1$s</string>
     <string name="freeclip2_connection_lock_summary_connected">%1$d connected device(s)</string>

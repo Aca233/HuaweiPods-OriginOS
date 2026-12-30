@@ -173,12 +173,14 @@ fun SettingsPage(
                 checked = desktopIconHidden.value,
                 onCheckedChange = { onDesktopIconHiddenChange(it) }
             )
-            SwitchPreference(
-                title = stringResource(R.string.check_updates_on_launch),
-                summary = stringResource(R.string.check_updates_on_launch_summary),
-                checked = checkUpdatesOnLaunch.value,
-                onCheckedChange = { onCheckUpdatesOnLaunchChange(it) },
-            )
+            if (!isOriginOs) {
+                SwitchPreference(
+                    title = stringResource(R.string.check_updates_on_launch),
+                    summary = stringResource(R.string.check_updates_on_launch_summary),
+                    checked = checkUpdatesOnLaunch.value,
+                    onCheckedChange = { onCheckUpdatesOnLaunchChange(it) },
+                )
+            }
         }
 
         section(R.string.settings_notifications) {

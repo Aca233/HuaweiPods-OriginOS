@@ -108,9 +108,24 @@ private fun ReferenceGroup(
 
 private val integrationReferences = listOf(
     AboutReference(
+        name = "HuaweiPods-ColorOS · ByteJuno",
+        summaryRes = R.string.reference_huaweipods_coloros_summary,
+        url = "https://github.com/ByteJuno/HuaweiPods-ColorOS",
+    ),
+    AboutReference(
         name = "HuaweiPods · Nshpiter",
         summaryRes = R.string.reference_huaweipods_upstream_summary,
         url = "https://github.com/Nshpiter/HuaweiPods",
+    ),
+    AboutReference(
+        name = "CodecInjectorL2HC · LostMyMind",
+        summaryRes = R.string.reference_codecinjector_l2hc_summary,
+        url = "https://github.com/LostMyMind-1/CodecInjectorL2HC",
+    ),
+    AboutReference(
+        name = "CodecInjector · wxxsfxyzm",
+        summaryRes = R.string.reference_codecinjector_summary,
+        url = "https://github.com/wxxsfxyzm/CodecInjector",
     ),
     AboutReference(
         name = "OppoPods · 1812z",

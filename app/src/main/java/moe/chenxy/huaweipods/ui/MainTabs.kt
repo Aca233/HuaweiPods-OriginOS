@@ -313,14 +313,6 @@ private fun ModuleTabPage(
                             tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
-                    IconButton(onClick = onOpenSponsor) {
-                        Icon(
-                            imageVector = AppIcons.Support,
-                            contentDescription = stringResource(R.string.sponsor_title),
-                            modifier = Modifier.size(26.dp),
-                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
                     IconButton(
                         onClick = {
                             if (!restartingScopes) onShowRestartScopeDialog()

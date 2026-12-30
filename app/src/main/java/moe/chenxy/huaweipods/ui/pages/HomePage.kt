@@ -250,6 +250,7 @@ private fun StatCard(title: String, value: String, modifier: Modifier = Modifier
 private fun InfoCard(systemInfo: HomeSystemInfo, xposedService: XposedService?) {
     Card {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            InfoText(title = "定制维护", content = "Aca233 · OriginOS 7")
             InfoText(title = "系统版本", content = systemInfo.systemVersion)
             InfoText(title = "应用版本", content = systemInfo.appVersion)
             InfoText(title = "Android 版本", content = systemInfo.androidVersion)

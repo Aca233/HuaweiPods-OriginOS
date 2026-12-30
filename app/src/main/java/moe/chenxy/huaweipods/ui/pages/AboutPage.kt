@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
@@ -196,15 +198,8 @@ fun AboutPage(
                         ) {
                             AboutSourceRow(
                                 title = stringResource(R.string.about_source_code),
-                                endLabel = "GitHub",
+                                endLabel = "GitHub · Aca233",
                                 onClick = onOpenGitHub,
-                            )
-                            AboutLinkRow(
-                                title = stringResource(R.string.about_channel_title),
-                                summary = stringResource(R.string.about_channel_summary),
-                                icon = MiuixIcons.Messages,
-                                trailingIcon = MiuixIcons.Link,
-                                onClick = onOpenChannel,
                             )
                         }
                     }
@@ -231,22 +226,9 @@ fun AboutPage(
                     ) {
                         AboutLinkRow(
                             title = stringResource(R.string.check_for_updates),
-                            summary = updateSummary(
-                                checkingForUpdates = checkingForUpdates,
-                                updateCheckSummary = updateCheckSummary,
-                            ),
+                            summary = stringResource(R.string.update_custom_build_disabled),
                             icon = MiuixIcons.Refresh,
                             onClick = onCheckForUpdates,
-                            trailing = if (checkingForUpdates) {
-                                {
-                                    InfiniteProgressIndicator(
-                                        color = MiuixTheme.colorScheme.primary,
-                                        size = 21.dp,
-                                    )
-                                }
-                            } else {
-                                null
-                            },
                         )
                         if (onPreviewUpdateDialog != null) {
                             AboutLinkRow(
@@ -270,19 +252,6 @@ fun AboutPage(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.defaultColors(),
                     ) {
-                        AboutLinkRow(
-                            title = stringResource(R.string.changelog),
-                            summary = stringResource(R.string.changelog_summary),
-                            icon = MiuixIcons.Info,
-                            onClick = onOpenChangelog,
-                        )
-                        AboutLinkRow(
-                            title = stringResource(R.string.github_issues),
-                            summary = stringResource(R.string.github_issues_summary),
-                            icon = MiuixIcons.Messages,
-                            trailingIcon = MiuixIcons.Link,
-                            onClick = onOpenIssues,
-                        )
                         AboutLinkRow(
                             title = stringResource(R.string.about_references),
                             summary = stringResource(R.string.about_references_summary),
@@ -410,7 +379,20 @@ private fun AboutHero(
                     scaleY = 1f - progress * 0.05f
                 },
         )
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = stringResource(R.string.app_subtitle),
+            modifier = Modifier.graphicsLayer {
+                val progress = ((scrollProgress - 0.12f) / 0.15f).coerceIn(0f, 1f)
+                alpha = 1f - progress
+                scaleX = 1f - progress * 0.05f
+                scaleY = 1f - progress * 0.05f
+            },
+            color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.height(4.dp))
         Text(
             text = appVersion.replace(" (", "("),
             modifier = Modifier.graphicsLayer {
@@ -454,15 +436,29 @@ private fun DeveloperCard(onOpenDeveloper: () -> Unit) {
                 .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(
-                painter = painterResource(R.drawable.about_maintainer_avatar),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
                     .size(56.dp)
                     .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF9865C2),
+                                Color(0xFF7775D4),
+                                Color(0xFF5A91D6),
+                            ),
+                        ),
+                    )
                     .border(2.dp, Color.White.copy(alpha = 0.68f), CircleShape),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "A",
+                    color = Color.White,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Column(
                 modifier = Modifier.padding(start = 14.dp),
             ) {

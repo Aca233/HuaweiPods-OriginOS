@@ -139,13 +139,12 @@ sealed interface Screen : NavKey {
 }
 
 private const val DEVICE_CONNECT_TIMEOUT_MS = 15_000L
-private const val GITHUB_REPOSITORY_URL = "https://github.com/ByteJuno/HuaweiPods-ColorOS"
-// 开发者卡片展示本适配版维护者；“原项目”一栏保留 HuaweiPods 原作者署名与入口。
-private const val GITHUB_DEVELOPER_URL = "https://github.com/ByteJuno"
-private const val TELEGRAM_CHANNEL_URL = "https://t.me/ByteJuno"
+private const val GITHUB_DEVELOPER_URL = "https://github.com/Aca233"
+private const val GITHUB_REPOSITORY_URL = "https://github.com/Aca233"
 private const val UPSTREAM_REPOSITORY_URL = "https://github.com/Nshpiter/HuaweiPods"
-private const val GITHUB_RELEASES_URL = "$GITHUB_REPOSITORY_URL/releases"
-private const val GITHUB_ISSUES_URL = "$GITHUB_REPOSITORY_URL/issues"
+private const val GITHUB_RELEASES_URL = "$GITHUB_REPOSITORY_URL"
+private const val GITHUB_ISSUES_URL = "$GITHUB_REPOSITORY_URL"
+private const val UPSTREAM_OTA_DISABLED_FOR_CUSTOM_BUILD = true
 
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
 @Composable
@@ -406,6 +405,14 @@ internal fun MainUI(
     )
 
     fun checkForUpdates(manual: Boolean) {
+        if (UPSTREAM_OTA_DISABLED_FOR_CUSTOM_BUILD) {
+            pendingUpdateStore.clear()
+            availableUpdate = null
+            if (manual) {
+                Toast.makeText(context, R.string.update_custom_build_disabled, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         if (manual) {
             updateFeedbackGate.request()
             updateCheckSummary = null
@@ -475,7 +482,10 @@ internal fun MainUI(
     }
 
     LaunchedEffect(showUpdatedDialogOnLaunch) {
-        if (!showUpdatedDialogOnLaunch && lifecyclePrefs.shouldRunAutomaticCheck()) {
+        if (!UPSTREAM_OTA_DISABLED_FOR_CUSTOM_BUILD &&
+            !showUpdatedDialogOnLaunch &&
+            lifecyclePrefs.shouldRunAutomaticCheck()
+        ) {
             checkForUpdates(manual = false)
         }
     }
@@ -1216,7 +1226,7 @@ internal fun MainUI(
         },
         onOpenDeveloper = { openExternalUrl(context, GITHUB_DEVELOPER_URL) },
         onOpenGitHub = { openExternalUrl(context, GITHUB_REPOSITORY_URL) },
-        onOpenChannel = { openExternalUrl(context, TELEGRAM_CHANNEL_URL) },
+        onOpenChannel = { openExternalUrl(context, GITHUB_DEVELOPER_URL) },
         onOpenChangelog = {
             if (backStack.lastOrNull() != Screen.Changelog) {
                 backStack.add(Screen.Changelog)
