@@ -42,6 +42,8 @@ object HuaweiL2capAncController {
     private var socket: BluetoothSocket? = null
     private var deviceAddress: String? = null
     private var socketLabel: String? = null
+    private var socketVerifiedMbb: Boolean = false
+    private val rejectedNonMbbLabels = ConcurrentHashMap.newKeySet<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val activeConnectSockets = ConcurrentHashMap.newKeySet<BluetoothSocket>()
     private val activeConnectThreads = ConcurrentHashMap.newKeySet<Thread>()
@@ -220,6 +222,7 @@ object HuaweiL2capAncController {
                         socket = probeSocket,
                         label = "route-probe-secure-spp-$SPP_UUID",
                         timeoutMs = ROUTE_PROBE_CONNECT_TIMEOUT_MS,
+                        valid = { !moe.chenxy.huaweipods.l2hc.SmartAudioHvsTransport.reserved(address) },
                     )
                     connectedSocket.outputStream.write(packet)
                     connectedSocket.outputStream.flush()
@@ -556,6 +559,16 @@ object HuaweiL2capAncController {
                 }
             }
         }
+        if (moe.chenxy.huaweipods.l2hc.SmartAudioHvsTransport.enqueue(
+                address = device.address, packet = packet, prefix = writeBeforeQuery,
+                window = responseWindowMs, completeWhen = responseComplete,
+                valid = { transportGeneration.isCurrent(requestGeneration) && shouldWrite() },
+                response = { bytes -> dispatchPassiveState(bytes, fromBacklog = false); onResponse?.invoke(bytes) },
+                done = onComplete, priority = description.startsWith("hvs-"),
+            )) {
+            logInfo(appContext, "Huawei write routed through official SPP: $description")
+            return
+        }
         logInfo(appContext, "Huawei ANC enqueue $description keepSocket=$keepSocket device=${device.address}")
         runCatching {
             synchronized(submissionLock) {
@@ -578,6 +591,16 @@ object HuaweiL2capAncController {
                     }
                     runCatching {
                         logInfo(appContext, "Huawei ANC worker started $description keepSocket=$keepSocket device=${device.address}")
+                        if (moe.chenxy.huaweipods.l2hc.SmartAudioHvsTransport.reserved(device.address)) {
+                            val handedOff = moe.chenxy.huaweipods.l2hc.SmartAudioHvsTransport.enqueue(
+                                device.address, packet, writeBeforeQuery, responseWindowMs, responseComplete,
+                                { transportGeneration.isCurrent(requestGeneration) && shouldWrite() },
+                                { bytes -> dispatchPassiveState(bytes, false); onResponse?.invoke(bytes) }, onComplete,
+                                priority = description.startsWith("hvs-"),
+                            )
+                            if (!handedOff) notifyComplete(onComplete, false)
+                            return@worker
+                        }
                         val currentSocket = ensureSocket(device, requestGeneration)
                         ensureCurrentTransportGeneration(requestGeneration)
                         // 建链可能较慢；发送前再次拒绝被新用户操作取代的命令。
@@ -619,6 +642,31 @@ object HuaweiL2capAncController {
                                 responseComplete,
                             )
                             ensureCurrentTransportGeneration(requestGeneration)
+                            if (HuaweiRfcommResponseParser.hasValidMbbFrame(response)) {
+                                socketVerifiedMbb = true
+                            } else if (
+                                HuaweiRfcommServicePolicy.shouldEvictRfcommSocket(
+                                    socketLabel = socketLabel,
+                                    response = response,
+                                    responseWindowMs = responseWindowMs,
+                                    socketVerifiedMbb = socketVerifiedMbb,
+                                )
+                            ) {
+                                val evictedLabel = socketLabel
+                                if (response.isNotEmpty() && evictedLabel != null &&
+                                    HuaweiRfcommServicePolicy.isRawChannelFallbackLabel(evictedLabel)
+                                ) {
+                                    rejectedNonMbbLabels.addAll(
+                                        HuaweiRfcommServicePolicy.companionRejectionLabels(evictedLabel),
+                                    )
+                                }
+                                logInfo(
+                                    appContext,
+                                    "Huawei ANC evicted non-MBB RFCOMM socket label=$evictedLabel " +
+                                        "bytes=${response.size} device=${device.address}",
+                                )
+                                closeSocket()
+                            }
                             dispatchPassiveState(response, fromBacklog = false)
                             mainHandler.post {
                                 if (transportGeneration.isCurrent(requestGeneration)) {
@@ -654,9 +702,20 @@ object HuaweiL2capAncController {
         }
     }
 
+    /** Only module-owned sockets are closed. Official SmartAudio keeps the sole SPP connection. */
+    internal fun yieldToOfficialSpp() {
+        synchronized(submissionLock) {
+            transportGeneration.invalidate()
+            runCatching { socket?.close() }
+            activeConnectSockets.toList().forEach { runCatching { it.close() } }
+            executeTracked(executor) { closeSocket() }
+        }
+    }
+
     fun disconnect(device: BluetoothDevice? = null) {
         synchronized(submissionLock) {
             val invalidatedGeneration = transportGeneration.invalidate()
+            rejectedNonMbbLabels.clear()
             Log.w(
                 TAG,
                 "Huawei ANC disconnect queued generation=$invalidatedGeneration device=${device?.address.orEmpty()}",
@@ -670,15 +729,24 @@ object HuaweiL2capAncController {
         requestGeneration: Long,
     ): BluetoothSocket {
         ensureCurrentTransportGeneration(requestGeneration)
+        if (moe.chenxy.huaweipods.l2hc.SmartAudioHvsTransport.reserved(device.address))
+            throw CancellationException("Official SPP owns the channel, including while connecting")
         val currentSocket = socket
         if (currentSocket != null && deviceAddress == device.address) {
             Log.w(TAG, "Huawei ANC reusing RFCOMM socket label=$socketLabel device=${device.address}")
             return currentSocket
         }
 
+        if (deviceAddress != null && deviceAddress != device.address) {
+            rejectedNonMbbLabels.clear()
+        }
         closeSocket()
         var lastFailure: Throwable? = null
         for (candidate in socketCandidates(device)) {
+            if (candidate.label in rejectedNonMbbLabels) {
+                Log.d(TAG, "Huawei ANC skipping rejected non-MBB RFCOMM label=${candidate.label} device=${device.address}")
+                continue
+            }
             repeat(RFCOMM_CONNECT_ATTEMPTS) { attempt ->
                 ensureCurrentTransportGeneration(requestGeneration)
                 Log.w(
@@ -686,7 +754,9 @@ object HuaweiL2capAncController {
                     "Huawei ANC connecting RFCOMM label=${candidate.label} attempt=${attempt + 1} device=${device.address}"
                 )
                 runCatching {
-                    val newSocket = connectSocketWithTimeout(candidate.create(), candidate.label)
+                    val newSocket = connectSocketWithTimeout(candidate.create(), candidate.label,
+                        valid = { transportGeneration.isCurrent(requestGeneration) &&
+                            !moe.chenxy.huaweipods.l2hc.SmartAudioHvsTransport.reserved(device.address) })
                     if (!transportGeneration.isCurrent(requestGeneration)) {
                         runCatching { newSocket.close() }
                             .onFailure { Log.w(TAG, "Huawei ANC stale RFCOMM close failed", it) }
@@ -737,7 +807,12 @@ object HuaweiL2capAncController {
                 add("insecure-sdp-$uuid") { device.createInsecureRfcommSocketToServiceRecord(uuid) }
             }
 
-        (1..8).forEach { channel ->
+        // FreeClip 2 also advertises ByteDance/Doubao on raw channel 3. Never probe
+        // that unrelated service with Huawei commands, even when Huawei SPP is busy.
+        val advertisedByteDance = device.uuids.orEmpty().any {
+            it?.uuid == HuaweiRfcommServicePolicy.BYTEDANCE_AI_UUID
+        }
+        (1..8).filterNot { advertisedByteDance && it == 3 }.forEach { channel ->
             add("secure-channel-$channel") { hiddenChannelSocket(device, channel, secure = true) }
             add("insecure-channel-$channel") { hiddenChannelSocket(device, channel, secure = false) }
         }
@@ -754,13 +829,16 @@ object HuaweiL2capAncController {
         socket: BluetoothSocket,
         label: String,
         timeoutMs: Long = RFCOMM_CONNECT_TIMEOUT_MS,
+        valid: () -> Boolean = { true },
     ): BluetoothSocket {
         val connected = AtomicBoolean(false)
         val failure = AtomicReference<Throwable?>(null)
         val thread = Thread({
             try {
                 runCatching {
+                    if (!valid()) throw CancellationException("Official SPP preempted direct connect")
                     socket.connect()
+                    if (!valid()) { socket.close(); throw CancellationException("Official SPP preempted connected socket") }
                     connected.set(true)
                 }.onFailure { failure.set(it) }
             } finally {
@@ -797,6 +875,7 @@ object HuaweiL2capAncController {
         socket = null
         deviceAddress = null
         socketLabel = null
+        socketVerifiedMbb = false
         runCatching { oldSocket?.close() }
             .onFailure { Log.w(TAG, "Huawei ANC socket close failed", it) }
     }

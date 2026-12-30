@@ -208,6 +208,10 @@ internal object L2hcNative {
     @JvmStatic private external fun nativeHvsFault(): Int
     @JvmStatic private external fun nativeHvsFaultName(): String?
     @JvmStatic private external fun nativeHvsSource(): Int
+    fun hidImuFrameCount(): Long = if (loaded) runCatching { nativeHidImuFrameCount() }.getOrDefault(0L) else 0L
+    fun hidImuAgeMs(): Long = if (loaded) runCatching { nativeHidImuAgeMs() }.getOrDefault(-1L) else -1L
+    @JvmStatic private external fun nativeHidImuFrameCount(): Long
+    @JvmStatic private external fun nativeHidImuAgeMs(): Long
     @JvmStatic private external fun nativeHvsStatus(): String?
     @JvmStatic private external fun nativeHvsProbeExternal(): Boolean
     @JvmStatic private external fun nativeHvsReload(): Boolean

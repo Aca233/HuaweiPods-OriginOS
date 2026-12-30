@@ -333,10 +333,10 @@
     <string name="wear_remove_media_action_summary">智能佩戴检测识别双耳摘下时的手机侧音频行为</string>
     <string name="wear_remove_media_action_speaker">切换至手机扬声器播放</string>
     <string name="wear_remove_media_action_pause">暂停播放（戴回时恢复）</string>
-    <string name="restart_scope_vivo_systemui_plugin">系统界面插件（OriginOS 控制中心 / 原子岛）</string>
+    <string name="restart_scope_vivo_systemui_plugin">系统界面（OriginOS 控制中心 / 原子岛）</string>
     <string name="originos_atomic_island_title">原子岛实况胶囊</string>
     <string name="originos_atomic_island_summary">在 OriginOS 原子岛常驻显示耳机电量与降噪/空间音频快捷切换</string>
     <string name="originos_bottom_popup_summary">在 OriginOS 上开启后，连接与开盖改用模块底部动画卡片，替代原子岛连接横幅</string>
     <string name="originos_onboarding_recommended_scopes">OriginOS 7 推荐作用域（4 项）</string>
-    <string name="originos_onboarding_scopes_hint">仅需勾选：蓝牙、系统界面插件 (com.vivo.systemuiplugin)、设置、智慧音频（无需勾选系统框架或系统界面）。</string>
+    <string name="originos_onboarding_scopes_hint">仅需勾选：蓝牙、系统界面 (com.android.systemui)、设置、智慧音频（无需勾选系统框架；系统界面插件在系统界面进程内加载）。</string>
 </resources>

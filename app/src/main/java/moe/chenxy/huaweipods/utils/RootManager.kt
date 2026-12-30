@@ -16,7 +16,7 @@ object RootManager {
     private val packageNameRegex = Regex("^[A-Za-z0-9_.]+$")
     private const val MAX_OUTPUT_BYTES = 64 * 1024
     private val restartOrder = listOf(
-        "com.vivo.systemuiplugin",
+        "com.android.systemui",
         "com.android.settings",
         "com.heytap.accessory",
         "com.heytap.mydevices",

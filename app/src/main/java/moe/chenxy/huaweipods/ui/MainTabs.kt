@@ -508,7 +508,7 @@ private fun restartScopeOptionsForCurrentRom(): List<RestartScope> =
         )
         RomFamily.ORIGIN_OS -> listOf(
             RestartScope(
-                RomIntegrationPolicy.VIVO_SYSTEMUI_PLUGIN_PACKAGE,
+                RomIntegrationPolicy.SYSTEMUI_PACKAGE,
                 R.string.restart_scope_vivo_systemui_plugin,
             ),
             RestartScope(

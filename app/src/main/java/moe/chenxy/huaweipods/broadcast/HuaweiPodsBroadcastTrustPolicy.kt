@@ -1,5 +1,6 @@
 package moe.chenxy.huaweipods.broadcast
 
+import moe.chenxy.huaweipods.pods.SmartAudioBatteryRelayContract
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
 
 /**
@@ -182,6 +183,7 @@ object HuaweiPodsBroadcastTrustPolicy {
                 BroadcastActionDomain.BLUETOOTH_STATE
 
             // 智慧音频组件 Action
+            SmartAudioBatteryRelayContract.ACTION,
             HuaweiPodsAction.ACTION_SMART_AUDIO_FREECLIP2_SET,
             HuaweiPodsAction.ACTION_SMART_AUDIO_FREECLIP2_RESULT,
             HuaweiPodsAction.ACTION_SMART_AUDIO_FREECLIP2_STATE,

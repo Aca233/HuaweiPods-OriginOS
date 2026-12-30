@@ -41,7 +41,7 @@ object RomIntegrationPolicy {
     fun recommendedScopes(family: RomFamily): Set<String> = when (family) {
         RomFamily.ORIGIN_OS -> linkedSetOf(
             BLUETOOTH_PACKAGE,
-            VIVO_SYSTEMUI_PLUGIN_PACKAGE,
+            SYSTEMUI_PACKAGE,
             SETTINGS_PACKAGE,
             SMART_AUDIO_PACKAGE,
         )
@@ -68,7 +68,7 @@ object RomIntegrationPolicy {
     )
 
     fun originOsHostPackages(): Set<String> = setOf(
-        VIVO_SYSTEMUI_PLUGIN_PACKAGE,
+        SYSTEMUI_PACKAGE,
         SETTINGS_PACKAGE,
         SMART_AUDIO_PACKAGE,
     )

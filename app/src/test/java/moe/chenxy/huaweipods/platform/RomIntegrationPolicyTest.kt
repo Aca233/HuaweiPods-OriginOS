@@ -28,11 +28,11 @@ class RomIntegrationPolicyTest {
     }
 
     @Test
-    fun `OriginOS recommends only the four native scopes without system_server or systemui`() {
+    fun `OriginOS recommends only the four native scopes including systemui host but not system_server`() {
         assertEquals(
             setOf(
                 RomIntegrationPolicy.BLUETOOTH_PACKAGE,
-                RomIntegrationPolicy.VIVO_SYSTEMUI_PLUGIN_PACKAGE,
+                RomIntegrationPolicy.SYSTEMUI_PACKAGE,
                 RomIntegrationPolicy.SETTINGS_PACKAGE,
                 RomIntegrationPolicy.SMART_AUDIO_PACKAGE,
             ),

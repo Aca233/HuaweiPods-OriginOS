@@ -41,17 +41,15 @@ internal fun rewriteOriginOsBluetoothTileSubtitle(
 }
 
 /**
- * OriginOS 7 Control Center Bluetooth tile 3-segment battery hook (`com.vivo.systemuiplugin`).
+ * OriginOS 7 Control Center Bluetooth tile 3-segment battery hook (targets `SystemUIPlugin`
+ * loaded dynamically inside `com.android.systemui`).
  *
  * Hooks `VivoBluetoothTileBase.handleUpdateState(QSTile.State, Object)` to render compact
  * L/R/Case battery text in `secondaryLabel` when a single HuaweiPods-managed headset is connected.
  */
-internal object OriginOsSystemUiBatteryHook : HookContext() {
-    private const val TAG = "HuaweiPods-OriginSysUiBt"
-    private const val TILE_BASE_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.tiles.VivoBluetoothTileBase"
-    private const val STATE_CLASS = "com.android.systemui.plugins.qs.QSTile\$State"
-
+internal class OriginOsSystemUiBatteryHook(
+    private val initialHostContext: Context? = null,
+) : HookContext() {
     private val main = Handler(Looper.getMainLooper())
     private val lifecycleLock = Any()
     private val tiles = WeakHashMap<Any, Unit>()
@@ -82,7 +80,7 @@ internal object OriginOsSystemUiBatteryHook : HookContext() {
             ) { (instance as? Application)?.let(::attachSource) }
         }.onFailure { Log.w(TAG, "OriginOS SystemUIPlugin application hook unavailable", it) }
 
-        currentApplicationOrNull()?.let(::attachSource)
+        (initialHostContext ?: currentApplicationOrNull())?.let(::attachSource)
     }
 
     override fun onClose() {
@@ -123,12 +121,14 @@ internal object OriginOsSystemUiBatteryHook : HookContext() {
 
     private fun hookTileState() {
         val tileClass = findClass(TILE_BASE_CLASS)
-        val stateClass = findClass(STATE_CLASS)
-        val method = tileClass.getDeclaredMethod(
-            "handleUpdateState",
-            stateClass,
-            Any::class.java,
-        ).apply { isAccessible = true }
+        val method = runCatching {
+            val stateClass = findClass(STATE_CLASS)
+            tileClass.getDeclaredMethod("handleUpdateState", stateClass, Any::class.java)
+        }.getOrElse {
+            tileClass.declaredMethods.firstOrNull { candidate ->
+                candidate.name == "handleUpdateState" && candidate.parameterTypes.size == 2
+            } ?: throw NoSuchMethodException("VivoBluetoothTileBase.handleUpdateState")
+        }.apply { isAccessible = true }
 
         hookAfter(method) {
             if (stopped) return@hookAfter
@@ -208,5 +208,12 @@ internal object OriginOsSystemUiBatteryHook : HookContext() {
             type = type.superclass
         }
         throw NoSuchMethodException(name)
+    }
+
+    private companion object {
+        const val TAG = "HuaweiPods-OriginSysUiBt"
+        const val TILE_BASE_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.tiles.VivoBluetoothTileBase"
+        const val STATE_CLASS = "com.android.systemui.plugins.qs.QSTile\$State"
     }
 }

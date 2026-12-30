@@ -529,4 +529,15 @@ class HuaweiPodsBroadcastTrustPolicyTest {
             assertFalse(action, HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action, plugin))
         }
     }
+
+    @org.junit.Test fun officialBatteryRelayHasNarrowSenderAuthority() {
+        val action = moe.chenxy.huaweipods.pods.SmartAudioBatteryRelayContract.ACTION
+        org.junit.Assert.assertTrue(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action,"com.huawei.smartaudio"))
+        listOf(null,"evil.app","com.android.bluetooth").forEach {
+            org.junit.Assert.assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action,it))
+        }
+        org.junit.Assert.assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+            moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+            "com.huawei.smartaudio"))
+    }
 }

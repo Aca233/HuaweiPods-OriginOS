@@ -25,7 +25,14 @@ open class HookEntry : XposedModule() {
     private val strictInstall = ThreadLocal.withInitial { false }
 
     override fun onPackageLoaded(param: PackageLoadedParam) {
-        if (!param.isFirstPackage) return
+        if (!param.isFirstPackage &&
+            param.packageName != RomIntegrationPolicy.VIVO_SYSTEMUI_PLUGIN_PACKAGE
+        ) return
+        if (param.packageName == RomIntegrationPolicy.VIVO_SYSTEMUI_PLUGIN_PACKAGE &&
+            synchronized(lifecycleLock) {
+                loadedHooks.any { it.namespace == "originos-systemui-plugin-host" }
+            }
+        ) return
         installHooksForPackage(param.packageName, param.defaultClassLoader)
     }
 
@@ -70,8 +77,8 @@ open class HookEntry : XposedModule() {
                 }
                 "com.vivo.systemuiplugin" -> {
                     if (romFamily == RomFamily.ORIGIN_OS) {
-                        loadHook("originos-systemui-battery", OriginOsSystemUiBatteryHook, classLoader, packageName)
-                        loadHook("originos-systemui-volume-detail", OriginOsSystemUiVolumeDetailHook, classLoader, packageName)
+                        loadHook("originos-systemui-battery", OriginOsSystemUiBatteryHook(), classLoader, packageName)
+                        loadHook("originos-systemui-volume-detail", OriginOsSystemUiVolumeDetailHook(), classLoader, packageName)
                     }
                 }
                 "com.heytap.mydevices" -> {
@@ -102,7 +109,15 @@ open class HookEntry : XposedModule() {
                     }
                 }
                 "com.android.systemui" -> {
-                    if (romFamily == RomFamily.COLOR_OS) {
+                    if (romFamily == RomFamily.ORIGIN_OS) {
+                        // OriginOS 7 dynamically loads SystemUIPlugin.apk inside com.android.systemui.
+                        loadHook(
+                            "originos-systemui-plugin-host",
+                            OriginOsSystemUiPluginHostHook(),
+                            classLoader,
+                            packageName,
+                        )
+                    } else if (romFamily == RomFamily.COLOR_OS) {
                         // 控制中心/通知栏的蓝牙卡片是 seedling 数据驱动，先挂探针摸清是谁在写电量文本。
                         loadHook("coloros-systemui", ColorOsSystemUiBatteryHook, classLoader, packageName)
                         loadHook("coloros-systemui-volume-detail", ColorOsSystemUiVolumeDetailHook, classLoader, packageName)
@@ -277,6 +292,13 @@ open class HookEntry : XposedModule() {
             failures += closeLoadedHook(loadedHook)
         }
         return failures
+    }
+
+    internal fun releaseHookContext(context: HookContext): List<Throwable> {
+        val hook = synchronized(lifecycleLock) {
+            loadedHooks.firstOrNull { it.context === context }?.also { loadedHooks.remove(it) }
+        } ?: return context.close()
+        return closeLoadedHook(hook)
     }
 
     private fun closeLoadedHook(loadedHook: LoadedHook): List<Throwable> {

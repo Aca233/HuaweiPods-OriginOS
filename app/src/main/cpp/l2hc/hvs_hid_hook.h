@@ -24,6 +24,8 @@ void set_target_addr(const uint8_t addr[6]);
 
 // 消费一次 HID 通道的 order==-1 异常事件（返回 true 表示自上次消费后有新异常）。
 bool take_order_abnormal();
+uint32_t frame_count();
+int64_t ms_since_last_frame();
 
 }  // namespace hvs_hid
 }  // namespace l2hc

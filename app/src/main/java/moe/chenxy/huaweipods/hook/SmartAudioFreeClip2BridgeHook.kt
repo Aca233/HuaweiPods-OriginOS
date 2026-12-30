@@ -124,7 +124,13 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
                 val officialValue = args.firstOrNull() as? Int ?: return@hookAfter
                 val mode = SmartAudioFreeClip2BridgePolicy.modeFromOfficial(officialValue)
                     ?: return@hookAfter
-                publishOfficialState(mode = mode, officialMode = officialValue)
+                // Phone-HVS readbacks are renderer state, not earbud-independent MBB confirmations.
+                if (!SmartAudioHvsHook.isPhoneHvsTarget(
+                        (runCatching { instance?.javaClass?.getMethod("getCurrentDeviceMac")?.invoke(instance) as? String }.getOrNull())
+                            ?: currentDeviceAddress(),
+                    )) {
+                    publishOfficialState(mode = mode, officialMode = officialValue)
+                }
             }
         }.onFailure { Log.w(TAG, "Unable to observe official spatial state", it) }
 
@@ -134,6 +140,10 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
             )
             // v2.0.8.343 renamed g3 -> m3; resolve safely by name first, then unique (int, List) signature.
             val method = cardClass.declaredMethods.firstOrNull { candidate ->
+                candidate.name == "m3" && candidate.parameterTypes.contentEquals(
+                    arrayOf(Int::class.javaPrimitiveType, List::class.java),
+                )
+            } ?: cardClass.declaredMethods.firstOrNull { candidate ->
                 candidate.name == "g3" && candidate.parameterTypes.contentEquals(
                     arrayOf(Int::class.javaPrimitiveType, List::class.java),
                 )
@@ -429,13 +439,13 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
      */
     private fun queryOfficialAudioState(address: String): Boolean {
         if (!address.equals(currentDeviceAddress(), ignoreCase = true)) return false
-        val spatialApiClass = runCatching { findClass("kl.a") }.getOrNull() ?: return false
+        val spatialApiClass = runCatching { findClass("com.huawei.audiodevicekit.spatialaudio.api.a") }.getOrNull() ?: return false
         val getter = spatialApiClass.declaredMethods.firstOrNull { method ->
-            method.name == "o" && method.parameterTypes.isEmpty() &&
+            method.name == "n" && method.parameterTypes.isEmpty() &&
                 spatialApiClass.isAssignableFrom(method.returnType)
         } ?: return false
         val queryMethod = spatialApiClass.declaredMethods.firstOrNull { method ->
-            method.name == "n" && method.parameterTypes.contentEquals(arrayOf(String::class.java))
+            method.name == "m" && method.parameterTypes.contentEquals(arrayOf(String::class.java))
         } ?: return false
         val spatialApi = getter.apply { isAccessible = true }.invoke(null) ?: return false
         queryMethod.apply { isAccessible = true }.invoke(spatialApi, address)
@@ -544,19 +554,19 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
             Log.w(TAG, "FreeClip 2 spatial target is not Smart Audio current device")
             return BridgeResult(false)
         }
-        val apiClass = runCatching { findClass("kl.a") }.getOrNull() ?: return BridgeResult(false)
-        val modeClass = runCatching { findClass("kl.b\$d") }.getOrNull() ?: return BridgeResult(false)
+        val apiClass = runCatching { findClass("com.huawei.audiodevicekit.spatialaudio.api.a") }.getOrNull() ?: return BridgeResult(false)
+        val modeClass = runCatching { findClass("com.huawei.audiodevicekit.spatialaudio.api.b\$d") }.getOrNull() ?: return BridgeResult(false)
         val apiGetter = apiClass.declaredMethods.firstOrNull { method ->
-            method.name == "o" && method.parameterTypes.isEmpty() &&
+            method.name == "n" && method.parameterTypes.isEmpty() &&
                 apiClass.isAssignableFrom(method.returnType)
         } ?: return BridgeResult(false)
         val modeFactory = modeClass.declaredMethods.firstOrNull { method ->
-            method.name == "j" && method.parameterTypes.contentEquals(
+            method.name == "getSpatialAudioTypeFromMode" && method.parameterTypes.contentEquals(
                 arrayOf(Int::class.javaPrimitiveType),
             )
         } ?: return BridgeResult(false)
         val writeMethod = apiClass.declaredMethods.firstOrNull { method ->
-            method.name == "O" && method.parameterTypes.contentEquals(
+            method.name == "P" && method.parameterTypes.contentEquals(
                 arrayOf(String::class.java, modeClass),
             )
         } ?: return BridgeResult(false)
@@ -568,7 +578,7 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
 
         /*
          * FreeClip 2 使用智慧音频的独立空间音频（INDHVS）通道。官方控件在该分支
-         * 调用 O(address, mode)，而不是通用 AAM 的 j3(mode)。后者虽然可能返回 true，
+         * 调用 P(address, mode)，而不是通用 AAM 的 k4(mode)。后者虽然可能返回 true，
          * 但不会更新 FreeClip 2 的 MBB 状态缓存，也不会触发当前页面的状态回调。
          */
         writeMethod.apply { isAccessible = true }.invoke(api, address, officialMode)
@@ -576,7 +586,7 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
         // 与官方控件一致，写入后查询一次独立空间音频状态，刷新其 MBB 缓存/监听器。
         runCatching {
             apiClass.declaredMethods.firstOrNull { method ->
-                method.name == "n" && method.parameterTypes.contentEquals(arrayOf(String::class.java))
+                method.name == "m" && method.parameterTypes.contentEquals(arrayOf(String::class.java))
             }?.apply { isAccessible = true }?.invoke(api, address)
         }.onFailure { Log.w(TAG, "Unable to query official FreeClip 2 spatial state", it) }
 
@@ -585,7 +595,7 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
             "Official FreeClip 2 independent spatial write dispatched " +
                 "mode=$mode; awaiting real state readback",
         )
-        // O()/n() are asynchronous. Dispatch success is not device confirmation; the observer
+        // P()/m() are asynchronous. Dispatch success is not device confirmation; the observer
         // above must report the requested mode, otherwise Bluetooth falls back to direct AAM.
         return BridgeResult(true)
     }
@@ -610,14 +620,15 @@ internal object SmartAudioFreeClip2BridgeHook : HookContext() {
         return null
     }
 
-    private fun currentDeviceAddress(): String? = runCatching {
+    internal fun currentDeviceAddress(): String? = runCatching {
         val pluginClass = findClass("com.huawei.audiodevicekit.kitutils.plugin.Plugin")
         val busClass = resolveCurrentDeviceBusInterface() ?: return@runCatching null
         val getPlugin = pluginClass.declaredMethods.firstOrNull { method ->
             method.name == "get" && method.parameterTypes.contentEquals(arrayOf(Class::class.java))
         }?.apply { isAccessible = true } ?: return@runCatching null
         val bus = getPlugin.invoke(null, busClass) ?: return@runCatching null
-        val direct = invokeNoArg(bus, "T0") as? String
+        val direct = (invokeNoArg(bus, "e1") as? String)?.let(SmartAudioFreeClip2BridgePolicy::normalizeAddress)
+            ?: (invokeNoArg(bus, "T0") as? String)?.let(SmartAudioFreeClip2BridgePolicy::normalizeAddress)
         val info = invokeNoArg(bus, "getDeviceInfo")
         SmartAudioFreeClip2BridgePolicy.normalizeAddress(
             direct ?: info?.let { invokeNoArg(it, "c") as? String },

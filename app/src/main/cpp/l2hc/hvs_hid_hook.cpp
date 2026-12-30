@@ -2,6 +2,8 @@
 #include "hvs_hid_hook.h"
 
 #include <atomic>
+#include <cmath>
+#include <time.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -47,6 +49,7 @@ std::atomic<bool> g_root_installed{false};
 std::atomic<uint32_t> g_frames{0};
 std::atomic<uint32_t> g_seen_259{0};
 std::atomic<bool> g_parse_failed_logged{false};
+std::atomic<int64_t> g_last_frame_ns{0};
 std::atomic<bool> g_order_bad{false};
 std::atomic<bool> g_order_abnormal_pending{false};
 std::atomic<uint64_t> g_target_addr{kNoTargetAddr};
@@ -260,6 +263,8 @@ bool parse_hid_imu(const uint8_t* data, uint16_t len, int32_t* order_out,
         pos = value_at + tlv_len;
     }
     if (!have_order || !have_q) return false;
+    const float norm = q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3];
+    if (!std::isfinite(norm) || norm < 0.25f || norm > 4.0f) return false;
     *order_out = order;
     memcpy(q_out, q, sizeof(q));
     return true;
@@ -286,6 +291,10 @@ void hook_bta_hh_co_data(uint8_t handle, uint8_t* data, uint16_t len) {
                         g_order_abnormal_pending.store(false, std::memory_order_release);
                         port::info("hvs_hid_order_recovered", order, static_cast<int>(seen));
                     }
+                    if (order < 0) { if (original_co_data) original_co_data(handle, data, len); return; }
+                    timespec now{};
+                    clock_gettime(CLOCK_MONOTONIC, &now);
+                    g_last_frame_ns.store(static_cast<int64_t>(now.tv_sec)*1000000000LL + now.tv_nsec);
                     hvs::set_quaternion(q[0], q[2], -q[3], -q[1]);
                     const uint32_t n =
                         g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -424,6 +433,14 @@ bool install(const port::StackApi& stack) {
 
 bool is_root_installed() {
     return g_root_installed.load(std::memory_order_acquire);
+}
+
+uint32_t frame_count() { return g_frames.load(std::memory_order_acquire); }
+int64_t ms_since_last_frame() {
+    const int64_t last = g_last_frame_ns.load(std::memory_order_acquire);
+    if (last <= 0) return -1;
+    timespec now{}; clock_gettime(CLOCK_MONOTONIC, &now);
+    return (static_cast<int64_t>(now.tv_sec)*1000000000LL + now.tv_nsec - last)/1000000LL;
 }
 
 bool take_order_abnormal() {

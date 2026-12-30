@@ -39,6 +39,26 @@ internal object HuaweiRfcommResponseParser {
     private const val LEFT_GESTURE = 0x01
     private const val RIGHT_GESTURE = 0x02
 
+    /** Returns true if [stream] contains at least one Huawei MBB (`0x5A 0x00`) frame passing CRC16-XMODEM. */
+    fun hasValidMbbFrame(stream: ByteArray): Boolean = verifiedFrames(stream).any()
+
+    /**
+     * Wraps a raw SmartAudio MBB `appData` buffer (`[serviceId, commandId, TLV...]`) into a
+     * locally framed Huawei MBB packet (the official transport has already decoded the input) so every parser in this object can decode it directly.
+     */
+    fun wrapMbbAppData(appData: ByteArray): ByteArray? {
+        if (appData.size < 2 || appData.size > 0xFFFE) return null
+        val payloadLength = appData.size + 1
+        val body = ByteArray(4 + appData.size)
+        body[0] = 0x5A
+        body[1] = 0x00
+        body[2] = (payloadLength and 0xFF).toByte()
+        body[3] = ((payloadLength ushr 8) and 0xFF).toByte()
+        appData.copyInto(body, destinationOffset = 4)
+        val crc = body.crc16Xmodem()
+        return body + byteArrayOf(((crc ushr 8) and 0xFF).toByte(), (crc and 0xFF).toByte())
+    }
+
     fun parseBattery(
         stream: ByteArray,
         includeCase: Boolean = true,

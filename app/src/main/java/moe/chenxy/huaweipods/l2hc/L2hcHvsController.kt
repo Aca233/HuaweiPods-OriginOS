@@ -15,7 +15,10 @@ import moe.chenxy.huaweipods.pods.FreeClip2SpatialAudioMode
 import moe.chenxy.huaweipods.pods.FreeClip2SpatialScene
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.pods.HuaweiL2capAncController
+import moe.chenxy.huaweipods.pods.HuaweiHfpController
+import moe.chenxy.huaweipods.pods.HuaweiFreeClip2Controller
 import moe.chenxy.huaweipods.pods.isSupported
+import moe.chenxy.huaweipods.pods.huaweiDeviceRoute
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
 
 /**
@@ -63,6 +66,15 @@ object L2hcHvsController {
     @Volatile private var lastLocalWriteElapsedMs: Long = -1L
     @Volatile private var hvsDisabledIndependentSpatial = false
 
+    @Volatile private var trackingReady = false
+    private var followFrameBaseline = 0L
+    private var lastProxyImuAt = 0L
+    private var trackingFault = ""
+    private var modeGeneration = 0L
+    private var pendingSpatialDone: ((Boolean) -> Unit)? = null
+    private var followQueued = false
+    private var spatialSyncPending = false
+
     private val playbackMonitorTask = object : Runnable {
         override fun run() {
             if (!hvsEnabled || !targetL2hcActive) {
@@ -83,6 +95,7 @@ object L2hcHvsController {
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }.getOrNull()
         restoreState()
+        SmartAudioHvsTransport.configure(app, handler)
         broadcastStatus(app)
         HvsBuiltinAssetInstaller.installAsync(app) { installed ->
             if (installed) {
@@ -131,6 +144,8 @@ object L2hcHvsController {
 
     fun close() {
         stopPlaybackMonitor()
+        SmartAudioHvsTransport.close()
+        pendingSpatialDone?.invoke(false); pendingSpatialDone = null
         mainHandler?.removeCallbacksAndMessages(null)
         imuPolicy.onDisconnected()
         L2hcNative.setHvsEnabled(false)
@@ -155,14 +170,12 @@ object L2hcHvsController {
         }
         hvsRoomIndex = HvsRoomMapper.mapRoomIndex(hvsUserRoom, hvsWearMode)
         assetsReady = L2hcNative.hvsProbeExternal()
-        L2hcNative.setHvsMode(hvsMode)
+        L2hcNative.setHvsMode(if (hvsMode == 1 && !trackingReady) 2 else hvsMode)
         L2hcNative.setHvsRoom(hvsRoomIndex)
         if (hvsEnabled && assetsReady) {
-            L2hcNative.setHvsEnabled(true)
-            if (!L2hcNative.hvsActive()) {
-                hvsEnabled = false
-                persistState()
-            }
+            // Persisted intent is not proof of the earbud's current DSP state after a process restart.
+            // Re-verify the address-bound OFF readback when its real L2HC connection is restored.
+            L2hcNative.setHvsEnabled(false)
         } else {
             // Keep persisted PREF_ENABLED intact if builtin assets are still extracting async;
             // only keep runtime hvsEnabled=false until probe succeeds.
@@ -218,7 +231,8 @@ object L2hcHvsController {
     }
 
     fun currentSpatialMode(): FreeClip2SpatialAudioMode =
-        HvsActivationPolicy.fromHvsMode(hvsEnabled && L2hcNative.hvsActive(), hvsMode)
+        HvsActivationPolicy.fromHvsMode(hvsEnabled && L2hcNative.hvsActive(),
+            if (hvsMode == 1 && !trackingReady) 2 else hvsMode)
 
     fun currentSpatialScene(): FreeClip2SpatialScene =
         HvsRoomMapper.userRoomToScene(hvsUserRoom)
@@ -241,11 +255,15 @@ object L2hcHvsController {
 
         val wasActive = targetL2hcActive
         targetL2hcActive = isL2hc
-        if (isL2hc && hvsEnabled && assetsReady) {
-            L2hcNative.setHvsMode(hvsMode)
+        if (isL2hc && hvsEnabled && assetsReady && !spatialSyncPending) {
+            L2hcNative.setHvsMode(if (hvsMode == 1 && !trackingReady) 2 else hvsMode)
             L2hcNative.setHvsRoom(hvsRoomIndex)
             if (!L2hcNative.hvsActive()) {
-                L2hcNative.setHvsEnabled(true)
+                val ctx = hostContext ?: return
+                val route = device.huaweiDeviceRoute().takeIf { it.isSupported } ?: return
+                applySpatialMode(ctx, device, route,
+                    HvsActivationPolicy.fromHvsMode(true, hvsMode), sendRfcomm = true)
+                return
             }
             if (L2hcNative.hvsActive()) {
                 if (!wasActive) {
@@ -261,6 +279,9 @@ object L2hcHvsController {
                 disableFailClosed(hostContext, device, "codec_state_inactive")
             }
         } else if (!isL2hc) {
+            trackingReady = false; followQueued = false; modeGeneration++
+            pendingSpatialDone?.invoke(false); pendingSpatialDone = null
+            L2hcNative.setHvsMode(2)
             stopPlaybackMonitor()
             imuPolicy.onDisconnected()
         }
@@ -271,6 +292,9 @@ object L2hcHvsController {
         stopPlaybackMonitor()
         imuPolicy.onDisconnected()
         targetL2hcActive = false
+        trackingReady = false; followQueued = false; modeGeneration++
+        pendingSpatialDone?.invoke(false); pendingSpatialDone = null
+        L2hcNative.setHvsMode(2)
         targetDevice = null
         lastLocalWriteElapsedMs = -1L
         hvsDisabledIndependentSpatial = false
@@ -287,6 +311,7 @@ object L2hcHvsController {
         val right = wornCount >= 2
         imuPolicy.onWear(left, right)
         if (!imuPolicy.isBothWorn()) {
+            if (trackingReady) { trackingReady = false; L2hcNative.setHvsMode(2); hostContext?.let(::broadcastStatus) }
             if (imuPolicy.isFollowActiveOrPending()) {
                 imuPolicy.onImuOff(expectAck = false)
                 Log.i(TAG, "HVS wear lost (wornCount=$wornCount); paused IMU follow locally")
@@ -314,11 +339,14 @@ object L2hcHvsController {
         if (!HvsActivationPolicy.shouldRouteSpatialToHvs(route, name, l2hcActive, ready)) {
             return false
         }
+        pendingSpatialDone?.invoke(false)
+        pendingSpatialDone = onDone
         val handled = applySpatialMode(context, device, route, mode, sendRfcomm = true)
         if (!handled) {
-            return false
+            pendingSpatialDone?.invoke(false); pendingSpatialDone = null
+            // Route was selected deliberately. Do not silently switch to earbud DSP after HVS failed.
+            return true
         }
-        onDone(true)
         return true
     }
 
@@ -363,8 +391,9 @@ object L2hcHvsController {
         if (!HvsActivationPolicy.shouldRouteSpatialToHvs(route, name, l2hcActive, ready)) {
             return
         }
-        // Smart Audio 已自行通过 SPP 控制了耳机，这里只同步原生 HVS 渲染和 Hiecho 场景，避免争用通道。
-        applySpatialMode(context, device, route, mode, sendRfcomm = false)
+        if (hvsEnabled) {
+            Log.d(TAG, "Earbud-independent readback is not a phone HVS control request: $mode")
+        }
     }
 
     fun reloadAssetsAndBroadcast(context: Context) {
@@ -404,6 +433,26 @@ object L2hcHvsController {
         }.onFailure {
             Log.w(TAG, "broadcast HVS status failed", it)
         }
+        val address = targetAddr
+        val connected = HuaweiHfpController.isActiveFreeClip2Address(address)
+        val followState = when {
+            trackingFault.isNotEmpty() -> trackingFault
+            spatialSyncPending -> "waiting_device_readback"
+            !active -> "off"
+            hvsMode != 1 -> "fixed"
+            trackingReady -> "tracking"
+            !imuPolicy.canStartFollow() -> "waiting_both_worn"
+            !imuPolicy.isStreamActive() -> "waiting_playback"
+            imuPolicy.imuMode() == 1 -> "waiting_motion"
+            else -> "waiting_follow_ack"
+        }
+        val status = Intent(SmartAudioHvsContract.STATUS).setPackage(SmartAudioHvsContract.APP)
+            .putExtra("mac", address).putExtra("at", SystemClock.elapsedRealtime())
+            .putExtra("connected", connected).putExtra("available", connected && targetL2hcActive && ready)
+            .putExtra("active", active).putExtra("mode", HvsActivationPolicy.toHvsMode(currentSpatialMode()))
+            .putExtra("requestedMode", if (hvsEnabled) hvsMode else 0).putExtra("room", hvsUserRoom)
+            .putExtra("tracking", trackingReady).putExtra("state", followState)
+        context.sendBroadcast(status, null, options.toBundle())
     }
 
     private fun applySpatialMode(
@@ -413,6 +462,10 @@ object L2hcHvsController {
         mode: FreeClip2SpatialAudioMode,
         sendRfcomm: Boolean,
     ): Boolean {
+        val wasFollowing = hvsEnabled && hvsMode == 1 || imuPolicy.isFollowActiveOrPending()
+        modeGeneration++
+        trackingReady = false; trackingFault = ""; followQueued = false
+        imuPolicy.onImuOff(expectAck = false)
         val wasEnabled = hvsEnabled
         val hvsCode = HvsActivationPolicy.toHvsMode(mode)
         val enable = hvsCode != 0
@@ -428,7 +481,7 @@ object L2hcHvsController {
         hvsEnabled = enable
 
         L2hcNative.setHvsTargetAddr(HvsMbbPackets.macToBytes(targetAddr))
-        L2hcNative.setHvsMode(hvsMode)
+        L2hcNative.setHvsMode(if (hvsMode == 1) 2 else hvsMode)
         if (enable) L2hcNative.setHvsRoom(hvsRoomIndex)
         L2hcNative.setHvsEnabled(enable)
 
@@ -437,9 +490,11 @@ object L2hcHvsController {
             return false
         }
 
+        if (enable) L2hcNative.setHvsEnabled(false)
+        spatialSyncPending = enable
         persistState()
         if (enable) {
-            val stopImu = hvsMode != 1 && imuPolicy.isFollowActiveOrPending()
+            val stopImu = hvsMode != 1 && wasFollowing
             if (stopImu) {
                 imuPolicy.onImuOff(expectAck = sendRfcomm)
             }
@@ -451,20 +506,37 @@ object L2hcHvsController {
             }
             L2hcBluetoothHook.syncHvsRateGuard(device, hold48k = true)
             sendHiechoScene(device.address, HIECHO_SCENE_SPATIAL)
-            startPlaybackMonitor()
             if (sendRfcomm) {
                 val packet = (if (stopImu) HvsMbbPackets.imuReport(false) else byteArrayOf()) +
                     HvsMbbPackets.independentSpatialOff() +
                     HvsMbbPackets.spatialStatusSync(hvsMode)
-                sendRfcommPacket(context, device, route, packet, "hvs-enable-sync")
-            }
-            if (hvsMode == 1 && imuPolicy.isStreamActive() && imuPolicy.canStartFollow()) {
-                sendImuFollow(context, device, newSequence = true, reason = "mode_follow")
+                val gen = modeGeneration
+                verifyIndependentOff(context, device, route, packet) { ok ->
+                    if (gen != modeGeneration) return@verifyIndependentOff
+                    spatialSyncPending = false
+                    if (!ok) {
+                        disableFailClosed(context, device, "earbud_spatial_off_not_confirmed")
+                    } else {
+                        hvsDisabledIndependentSpatial = true
+                        L2hcNative.setHvsEnabled(true)
+                        if (!L2hcNative.hvsActive()) {
+                            disableFailClosed(context, device, "renderer_inactive_after_readback")
+                        } else {
+                            startPlaybackMonitor()
+                            if (hvsMode != 1) {
+                                pendingSpatialDone?.invoke(true); pendingSpatialDone = null
+                            } else if (imuPolicy.isStreamActive() && imuPolicy.canStartFollow()) {
+                                sendImuFollow(context, device, true, "mode_follow")
+                            }
+                        }
+                    }
+                    broadcastStatus(context)
+                }
             }
         } else {
             stopPlaybackMonitor()
             hvsDisabledIndependentSpatial = false
-            val shouldStopImu = imuPolicy.isFollowActiveOrPending()
+            val shouldStopImu = wasFollowing
             imuPolicy.onImuOff(expectAck = shouldStopImu && sendRfcomm)
             if (wasEnabled) {
                 L2hcBluetoothHook.syncHvsRateGuard(device, hold48k = false)
@@ -475,7 +547,12 @@ object L2hcHvsController {
                 val packet = (if (shouldStopImu) HvsMbbPackets.imuReport(false) else byteArrayOf()) +
                     HvsMbbPackets.independentSpatialOff() +
                     HvsMbbPackets.spatialStatusSync(0)
-                sendRfcommPacket(context, device, route, packet, "hvs-disable-sync")
+                val gen = modeGeneration
+                sendRfcommPacket(context, device, route, packet, "hvs-disable-sync") { ok ->
+                    if (gen != modeGeneration) return@sendRfcommPacket
+                    pendingSpatialDone?.invoke(ok); pendingSpatialDone = null
+                    broadcastStatus(context)
+                }
             }
         }
         broadcastStatus(context)
@@ -489,6 +566,8 @@ object L2hcHvsController {
 
     private fun disableFailClosed(context: Context?, device: BluetoothDevice?, reason: String) {
         val wasEnabled = hvsEnabled
+        trackingReady = false; followQueued = false; spatialSyncPending = false; trackingFault = reason
+        pendingSpatialDone?.invoke(false); pendingSpatialDone = null
         hvsEnabled = false
         stopPlaybackMonitor()
         imuPolicy.onImuOff(expectAck = false)
@@ -498,6 +577,7 @@ object L2hcHvsController {
             L2hcBluetoothHook.syncHvsRateGuard(device, hold48k = false)
             sendHiechoScene(device.address, HIECHO_SCENE_DEFAULT)
         }
+        HuaweiHfpController.publishHvsSpatialState()
         context?.let(::broadcastStatus)
         Log.w(TAG, "HVS fail-closed disabled reason=$reason fault=${L2hcNative.hvsFaultName()}")
     }
@@ -531,6 +611,16 @@ object L2hcHvsController {
                 )
             }
         }
+        if (hvsMode == 1 && imuPolicy.imuMode() == 1 && !trackingReady &&
+            HvsTrackingEvidencePolicy.canConfirmHid(true, followFrameBaseline,
+                L2hcNative.hidImuFrameCount(), L2hcNative.hidImuAgeMs())) {
+            confirmTracking("hid_after_follow_ack")
+        }
+        if (hvsMode == 1 && trackingReady && imuPolicy.isStreamActive()) {
+            val proxyAge = if (lastProxyImuAt > 0) SystemClock.elapsedRealtime() - lastProxyImuAt else Long.MAX_VALUE
+            val hidAge = L2hcNative.hidImuAgeMs()
+            if (proxyAge > 3000 && (hidAge < 0 || hidAge > 3000)) failTracking("imu_stream_lost")
+        }
         val silenceMs = L2hcNative.msSinceLastAudible()
         val now = SystemClock.elapsedRealtime()
         if (silenceMs in 0..AUDIBLE_ACTIVE_MS) {
@@ -554,71 +644,131 @@ object L2hcHvsController {
     }
 
     private fun sendImuFollow(
-        context: Context,
-        device: BluetoothDevice,
-        newSequence: Boolean,
-        reason: String,
+        context: Context, device: BluetoothDevice, newSequence: Boolean, reason: String,
     ) {
-        val now = SystemClock.elapsedRealtime()
-        imuPolicy.onFollowSent(now, newSequence)
-        val gen = imuPolicy.actionGeneration()
-        if (newSequence) {
-            L2hcNative.hvsRecenter()
-        }
+        if (followQueued) return
+        followQueued = true; trackingReady = false
+        followFrameBaseline = L2hcNative.hidImuFrameCount(); lastProxyImuAt = 0L
+        L2hcNative.setHvsMode(2)
+        imuPolicy.onFollowSent(SystemClock.elapsedRealtime(), newSequence)
+        val gen = imuPolicy.actionGeneration(); val modeGen = modeGeneration
+        if (newSequence) L2hcNative.hvsRecenter()
         HuaweiL2capAncController.requestRawPacketOnce(
-            context = context,
-            device = device,
-            route = targetRoute,
-            packet = HvsMbbPackets.imuReport(true),
-            description = "hvs-imu-follow-$reason",
-            responseWindowMs = 800L,
-            keepSocket = true,
+            context, device, targetRoute, HvsMbbPackets.imuReport(true), "hvs-imu-follow-$reason",
+            responseWindowMs = 800L, keepSocket = true,
+            shouldWrite = { modeGeneration == modeGen && hvsEnabled && hvsMode == 1 &&
+                isTargetAddress(device.address) && imuPolicy.canStartFollow() },
             responseComplete = { HvsMbbPackets.parseImuFollowAck(it) != null },
             onResponse = { bytes ->
-                val result = HvsMbbPackets.parseImuFollowAck(bytes) ?: return@requestRawPacketOnce
-                when (imuPolicy.onFollowAck(result)) {
-                    HvsImuPolicy.AckOutcome.CONFIRMED -> {
-                        L2hcNative.hvsMarkFollowAck()
-                        Log.i(TAG, "HVS IMU follow ACK confirmed reason=$reason")
+                if (modeGeneration == modeGen) HvsMbbPackets.parseImuFollowAck(bytes)?.let(::acceptFollowAck)
+            },
+            onComplete = { ok ->
+                if (modeGeneration != modeGen) return@requestRawPacketOnce
+                followQueued = false
+                if (!ok) { failTracking("imu_transport_write_failed"); return@requestRawPacketOnce }
+                // Start timeout only AFTER the actual transport operation, not when queued.
+                mainHandler?.postDelayed({
+                    if (modeGeneration != modeGen || trackingReady || hvsMode != 1) return@postDelayed
+                    if (imuPolicy.imuMode() == 1) {
+                        failTracking("follow_ack_without_motion_data")
+                    } else if (imuPolicy.actionGeneration() == gen) {
+                        when (imuPolicy.nextFollowRetry(imuPolicy.canStartFollow())) {
+                            HvsImuPolicy.TimeoutAction.RETRY -> sendImuFollow(context, device, false,
+                                "retry_${imuPolicy.retryCount()}")
+                            HvsImuPolicy.TimeoutAction.EXHAUSTED -> failTracking("follow_ack_timeout")
+                            else -> Unit
+                        }
                     }
-                    HvsImuPolicy.AckOutcome.RETRY_UNBOUNDED -> {
-                        Log.i(TAG, "HVS IMU follow ACK busy (result=2); retry unbounded")
-                    }
-                    else -> Log.d(TAG, "HVS IMU follow ACK result=$result reason=$reason")
-                }
+                }, HvsImuPolicy.ACK_TIMEOUT_MS)
             },
         )
-        mainHandler?.postDelayed({
-            if (imuPolicy.actionGeneration() != gen) return@postDelayed
-            if (!hvsEnabled || hvsMode != 1 || !targetL2hcActive || !imuPolicy.isStreamActive()) {
-                return@postDelayed
+        broadcastStatus(context)
+    }
+
+    private fun acceptFollowAck(result: Int) {
+        if (!hvsEnabled || hvsMode != 1) return
+        when (imuPolicy.onFollowAck(result)) {
+            HvsImuPolicy.AckOutcome.CONFIRMED -> {
+                L2hcNative.hvsMarkFollowAck()
+                Log.i(TAG, "HVS follow ACK received; waiting for actual IMU data")
             }
-            val action = imuPolicy.nextFollowRetry(imuPolicy.canStartFollow())
-            if (action == HvsImuPolicy.TimeoutAction.RETRY) {
-                sendImuFollow(context, device, newSequence = false, reason = "retry_${imuPolicy.retryCount()}")
-            } else if (action == HvsImuPolicy.TimeoutAction.EXHAUSTED) {
-                Log.w(TAG, "HVS IMU follow retry exhausted reason=$reason")
-            }
-        }, HvsImuPolicy.ACK_TIMEOUT_MS)
+            HvsImuPolicy.AckOutcome.NACK -> failTracking("follow_nack_$result")
+            else -> Unit
+        }
+    }
+
+    internal fun onOfficialSpatialFrame(address: String, frame: ByteArray) {
+        if (!isTargetAddress(address) || !hvsEnabled || hvsMode != 1) return
+        HvsMbbPackets.parseImuFollowAck(frame)?.let(::acceptFollowAck)
+        val report = HvsMbbPackets.parseImuReport(frame) ?: return
+        if (report.isAbnormal) { failTracking("imu_abnormal"); return }
+        val q = report.toHvsQuaternion()
+        if (!HvsTrackingEvidencePolicy.validQuaternion(report.order, q)) return
+        lastProxyImuAt = SystemClock.elapsedRealtime()
+        L2hcNative.setHvsQuaternion(q[0], q[1], q[2], q[3])
+        if (imuPolicy.imuMode() == 1 || (report.order == 1 && imuPolicy.isFollowPending())) {
+            imuPolicy.confirmFollow(); confirmTracking("official_spp_imu")
+        }
+    }
+
+    private fun confirmTracking(source: String) {
+        if (trackingReady || !hvsEnabled || hvsMode != 1) return
+        trackingReady = true; trackingFault = ""
+        L2hcNative.setHvsMode(1)
+        pendingSpatialDone?.invoke(true); pendingSpatialDone = null
+        hostContext?.let(::broadcastStatus)
+        Log.i(TAG, "HVS head tracking VERIFIED by real motion data source=$source")
+    }
+
+    private fun failTracking(reason: String) {
+        if (!hvsEnabled || hvsMode != 1) return
+        trackingReady = false; followQueued = false; trackingFault = reason
+        imuPolicy.onImuOff(false)
+        hvsMode = 2; L2hcNative.setHvsMode(2); persistState()
+        val ctx = hostContext; val dev = targetDevice
+        if (ctx != null && dev != null) sendRfcommPacket(ctx, dev, targetRoute,
+            HvsMbbPackets.imuReport(false), "hvs-tracking-failed-stop")
+        pendingSpatialDone?.invoke(false); pendingSpatialDone = null
+        HuaweiHfpController.publishHvsSpatialState()
+        hostContext?.let(::broadcastStatus)
+        Log.w(TAG, "HVS head tracking failed; honestly fell back to FIXED reason=$reason")
+    }
+
+    internal fun onOfficialTransportLost() {
+        if (hvsMode == 1) failTracking("official_spp_disconnected")
+    }
+
+    private fun verifyIndependentOff(
+        context: Context, device: BluetoothDevice, route: HuaweiDeviceRoute,
+        sync: ByteArray, onComplete: (Boolean) -> Unit,
+    ) {
+        val gen = modeGeneration
+        var offConfirmed = false
+        HuaweiL2capAncController.requestRawPacketOnce(
+            context, device, route, HuaweiFreeClip2Controller.spatialAudioStateQueryPacket(),
+            "hvs-enable-sync-verified", responseWindowMs = 1600L, keepSocket = true,
+            writeBeforeQuery = sync, discardBufferedInput = true,
+            shouldWrite = { modeGeneration == gen && hvsEnabled && isTargetAddress(device.address) },
+            responseComplete = { HuaweiFreeClip2Controller.parseSpatialAudioState(it)?.mode != null },
+            onResponse = { bytes ->
+                offConfirmed = HuaweiFreeClip2Controller.parseSpatialAudioState(bytes)?.mode == FreeClip2SpatialAudioMode.OFF
+                Log.i(TAG, "Earbud independent spatial OFF real readback=$offConfirmed")
+            },
+            onComplete = { ok -> if (modeGeneration == gen) onComplete(ok && offConfirmed) },
+        )
     }
 
     private fun sendRfcommPacket(
-        context: Context,
-        device: BluetoothDevice,
-        route: HuaweiDeviceRoute,
-        packet: ByteArray,
-        description: String,
+        context: Context, device: BluetoothDevice, route: HuaweiDeviceRoute,
+        packet: ByteArray, description: String, onComplete: ((Boolean) -> Unit)? = null,
     ) {
-        if (!route.isSupported) return
+        if (!route.isSupported) { onComplete?.invoke(false); return }
+        val gen = modeGeneration
         HuaweiL2capAncController.requestRawPacketOnce(
-            context = context,
-            device = device,
-            route = route,
-            packet = packet,
-            description = description,
-            responseWindowMs = 500L,
-            keepSocket = true,
-            onResponse = {},
+            context, device, route, packet, description,
+            responseWindowMs = 500L, keepSocket = true,
+            shouldWrite = { gen == modeGeneration && isTargetAddress(device.address) },
+            onComplete = onComplete, onResponse = {},
         )
     }
 

@@ -91,33 +91,12 @@ internal fun isOriginOsBluetoothVolumeDeviceType(type: Int): Boolean = type == 3
 
 /**
  * Integrates HuaweiPods-managed headsets into OriginOS 7's Control Center expanded volume slider
- * panel (`com.vivo.systemuiplugin`), exposing native `NoiseReductionTile` and `SpatialVoiceTile`
- * controls without touching `com.android.vivo.tws.vivotws`.
+ * panel (`SystemUIPlugin` loaded inside `com.android.systemui`), exposing native
+ * `NoiseReductionTile` and `SpatialVoiceTile` controls without touching `com.android.vivo.tws.vivotws`.
  */
-internal object OriginOsSystemUiVolumeDetailHook : HookContext() {
-    private const val TAG = "HuaweiPods-OriginSysUiVol"
-    private const val BLUETOOTH_PACKAGE = "com.android.bluetooth"
-    private const val STRATEGY_FACTORY_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.strategy.DefaultQuickFunctionStrategyFactory"
-    private const val VIVO_TWS_STRATEGY_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.strategy.VivoTwsStrategy"
-    private const val DEVICE_FUNCTION_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.bean.DeviceFunction"
-    private const val NOISE_REDUCTION_BEAN_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.bean.NoiseReduction"
-    private const val SPATIAL_VOICE_TWS_BEAN_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.bean.SpatialVoice\$VivoTwsSpatialVoice"
-    private const val SUPER_AUDIO_CAP_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.strategy.core.SuperAudioCapability"
-    private const val NOISE_TILE_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.tile.NoiseReductionTile"
-    private const val SPATIAL_TILE_CLASS =
-        "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.tile.SpatialVoiceTile"
-
-    private const val EXTRA_STATE_CACHED = "state_cached"
-    private const val FEATURE_ANC = "anc"
-    private const val FEATURE_SPATIAL = "spatial"
-
+internal class OriginOsSystemUiVolumeDetailHook(
+    private val initialHostContext: Context? = null,
+) : HookContext() {
     private val lifecycleLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val store = ColorOsVolumeDetailStateStore()
@@ -153,7 +132,7 @@ internal object OriginOsSystemUiVolumeDetailHook : HookContext() {
 
         runCatching { hookApplicationAttach() }
             .onFailure { Log.w(TAG, "Volume detail application attach hook failed", it) }
-        currentApplicationOrNull()?.let(::ensureAttached)
+        (initialHostContext ?: currentApplicationOrNull())?.let(::ensureAttached)
 
         runCatching { hookStrategyFactory(factoryClass) }
             .onFailure { Log.w(TAG, "DefaultQuickFunctionStrategyFactory hook failed", it) }
@@ -705,4 +684,29 @@ internal object OriginOsSystemUiVolumeDetailHook : HookContext() {
         val displayName: String,
         val route: HuaweiDeviceRoute,
     )
+
+    private companion object {
+        const val TAG = "HuaweiPods-OriginSysUiVol"
+        const val BLUETOOTH_PACKAGE = "com.android.bluetooth"
+        const val STRATEGY_FACTORY_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.strategy.DefaultQuickFunctionStrategyFactory"
+        const val VIVO_TWS_STRATEGY_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.strategy.VivoTwsStrategy"
+        const val DEVICE_FUNCTION_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.bean.DeviceFunction"
+        const val NOISE_REDUCTION_BEAN_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.bean.NoiseReduction"
+        const val SPATIAL_VOICE_TWS_BEAN_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.bean.SpatialVoice\$VivoTwsSpatialVoice"
+        const val SUPER_AUDIO_CAP_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.strategy.core.SuperAudioCapability"
+        const val NOISE_TILE_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.tile.NoiseReductionTile"
+        const val SPATIAL_TILE_CLASS =
+            "com.vivo.systemuiplugin.systemui.qs.volume.detail.functions.tile.SpatialVoiceTile"
+
+        const val EXTRA_STATE_CACHED = "state_cached"
+        const val FEATURE_ANC = "anc"
+        const val FEATURE_SPATIAL = "spatial"
+    }
 }

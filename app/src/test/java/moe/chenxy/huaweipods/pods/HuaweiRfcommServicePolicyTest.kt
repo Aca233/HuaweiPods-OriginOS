@@ -31,4 +31,30 @@ class HuaweiRfcommServicePolicyTest {
         assertEquals(listOf(spp, vendor), listOf(standard(0x111E), spp, standard(0x110B), vendor)
             .filter(HuaweiRfcommServicePolicy::isControlCandidate))
     }
+
+    @Test fun byteDanceAiIsNeverHuaweiControl() {
+        assertFalse(HuaweiRfcommServicePolicy.isControlCandidate(HuaweiRfcommServicePolicy.BYTEDANCE_AI_UUID))
+    }
+    @Test fun invalidResponseEvictsEvenPreviouslyVerifiedSocket() {
+        assertTrue(HuaweiRfcommServicePolicy.shouldEvictRfcommSocket("secure-spp", byteArrayOf(1,2,3),1000,true))
+    }
+    @Test fun noReadWindowDoesNotEvictWriteOnlySocket() {
+        assertFalse(HuaweiRfcommServicePolicy.shouldEvictRfcommSocket("secure-channel-3", byteArrayOf(1),0,false))
+    }
+    @Test fun silentVerifiedSocketAndKnownSppAreKept() {
+        assertFalse(HuaweiRfcommServicePolicy.shouldEvictRfcommSocket("secure-channel-1",byteArrayOf(),1000,true))
+        assertFalse(HuaweiRfcommServicePolicy.shouldEvictRfcommSocket("secure-spp",byteArrayOf(),1000,false))
+    }
+    @Test fun silentUnverifiedRawFallbackIsEvicted() {
+        assertTrue(HuaweiRfcommServicePolicy.shouldEvictRfcommSocket("insecure-channel-3",byteArrayOf(),1000,false))
+    }
+    @Test fun validResponseRetainsTransport() {
+        val frame = HuaweiRfcommResponseParser.wrapMbbAppData(byteArrayOf(1,0x27,2,3,80,75,50))!!
+        assertFalse(HuaweiRfcommServicePolicy.shouldEvictRfcommSocket("secure-spp",frame,1000,false))
+    }
+    @Test fun rejectionPairsSecureAndInsecureChannelOnly() {
+        assertEquals(setOf("secure-channel-3","insecure-channel-3"),
+            HuaweiRfcommServicePolicy.companionRejectionLabels("secure-channel-3"))
+        assertFalse(HuaweiRfcommServicePolicy.isRawChannelFallbackLabel("secure-spp-test"))
+    }
 }

@@ -35,6 +35,8 @@ import moe.chenxy.huaweipods.hook.AudioRouteGateInput
 import moe.chenxy.huaweipods.hook.Log
 import moe.chenxy.huaweipods.hook.WearMediaCommand
 import moe.chenxy.huaweipods.hook.WearRemoveMediaAction
+import moe.chenxy.huaweipods.l2hc.HvsActivationPolicy
+import moe.chenxy.huaweipods.l2hc.HvsRoomMapper
 import moe.chenxy.huaweipods.l2hc.L2hcHvsController
 import moe.chenxy.huaweipods.platform.RomFamily
 import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
@@ -85,6 +87,8 @@ object HuaweiHfpController {
     private var device: BluetoothDevice? = null
     private var sessionRoute = HuaweiDeviceRoute.UNSUPPORTED
     private var receiverRegistered = false
+    private var smartAudioRelaySessionStartedAt = 0L
+    private var smartAudioRelayLastObservedAt = 0L
     @Volatile
     private var currentBattery: BatteryParams? = null
     @Volatile
@@ -406,6 +410,9 @@ object HuaweiHfpController {
                 return
             }
             when (HuaweiPodsAction.canonical(receivedIntent.action)) {
+                SmartAudioBatteryRelayContract.ACTION -> {
+                    handleSmartAudioBatteryRelay(receivedIntent, sentFromPackage)
+                }
                 HuaweiPodsAction.ACTION_PODS_UI_INIT,
                 HuaweiPodsAction.ACTION_REFRESH_STATUS -> {
                     synchronized(sessionStateLock) {
@@ -1085,6 +1092,31 @@ object HuaweiHfpController {
         return true
     }
 
+    internal fun isActiveFreeClip2Address(address: String?): Boolean =
+        address != null && device?.address?.equals(address, ignoreCase = true) == true &&
+            sessionRoute == HuaweiDeviceRoute.HUAWEI_FREECLIP2 && connectedBroadcastSent
+
+    internal fun isActiveFreeClip2Request(address: String?, observedAt: Long): Boolean =
+        isActiveFreeClip2Address(address) && observedAt >= smartAudioRelaySessionStartedAt
+
+    internal fun publishHvsSpatialState() {
+        sendFreeClip2AudioState(FreeClip2AudioState(
+            mode = L2hcHvsController.currentSpatialMode(), scene = L2hcHvsController.currentSpatialScene(),
+        ))
+    }
+
+    internal fun onOfficialHvsControl(address: String, mode: Int, room: Int) {
+        if (!isActiveFreeClip2Address(address)) return
+        if (mode in 0..2) dispatchFreeClip2SpatialModeWrite(
+            HvsActivationPolicy.fromHvsMode(mode != 0, mode),
+        )
+        if (room in 0..3) dispatchFreeClip2AudioWrite(
+            HuaweiPodsAction.FREECLIP2_AUDIO_KIND_SPATIAL_SCENE,
+            HvsRoomMapper.userRoomToScene(room).extraValue,
+            FreeClip2AudioState(scene = HvsRoomMapper.userRoomToScene(room)),
+        )
+    }
+
     private fun dispatchFreeClip2SpatialModeWrite(mode: FreeClip2SpatialAudioMode) {
         dispatchFreeClip2AudioWrite(
             kind = HuaweiPodsAction.FREECLIP2_AUDIO_KIND_SPATIAL_MODE,
@@ -1274,6 +1306,60 @@ object HuaweiHfpController {
         // the timeout armed until the official state observer reports the requested mode. Once
         // accepted, timeout must not open a second RFCOMM connection and evict Smart Audio.
         Log.d(TAG, "Smart Audio spatial bridge accepted; awaiting confirmed mode=${pending.mode}")
+    }
+
+    private fun handleSmartAudioBatteryRelay(intent: Intent, senderPackage: String?) {
+        synchronized(sessionStateLock) {
+            val activeDevice = device ?: return
+            val activeContext = context ?: return
+            if (!sessionRoute.isSupported || !isOriginOs) return
+            val observed = intent.getLongExtra(SmartAudioBatteryRelayContract.EXTRA_OBSERVED_AT, -1L)
+            val connected = runCatching {
+                activeDevice.javaClass.getMethod("isConnected").invoke(activeDevice) as? Boolean
+            }.getOrNull() == true
+            if (!SmartAudioBatteryRelayContract.shouldAccept(
+                    sender = senderPackage,
+                    address = intent.getStringExtra(SmartAudioBatteryRelayContract.EXTRA_ADDRESS),
+                    activeAddress = activeDevice.address,
+                    connected = connected,
+                    observedAt = observed,
+                    now = SystemClock.elapsedRealtime(),
+                    sessionStartedAt = smartAudioRelaySessionStartedAt,
+                    lastObservedAt = smartAudioRelayLastObservedAt,
+                )
+            ) return
+            val appData = intent.getByteArrayExtra(SmartAudioBatteryRelayContract.EXTRA_APP_DATA) ?: return
+            if (!SmartAudioBatteryRelayContract.isStatePayload(appData)) return
+            val framed = HuaweiRfcommResponseParser.wrapMbbAppData(appData) ?: return
+            smartAudioRelayLastObservedAt = observed
+            HuaweiRfcommResponseParser.parseBattery(
+                framed,
+                includeCase = sessionRoute.hasChargingCase,
+                useReportedEarbudAvailability = sessionRoute.usesReportedEarbudAvailability,
+            )?.takeIf { it.left != null || it.right != null || it.case != null }?.let { battery ->
+                val normalized = normalizeHuaweiPrivateBattery(sessionRoute, battery)
+                currentBattery = normalized
+                currentBatteryIsCached = false
+                sendConnectionState("connected")
+                sendConnected()
+                sendBattery(normalized)
+                MiuiStrongToastUtil.showPodsNotificationByMiuiBt(activeContext, normalized, activeDevice)
+                maybeShowBottomPopup(activeContext, activeDevice)
+                Log.i(TAG, "Official SmartAudio battery relay updated active session")
+            }
+            val liveWear = HuaweiRfcommResponseParser.parseLiveInEarStatus(framed)
+            val wear = liveWear ?: HuaweiRfcommResponseParser.parseInEarState(framed)?.let {
+                HuaweiInEarStatus(if (it) 2 else 0, fromLive2B25 = false)
+            }
+            wear?.let { wearStatusObserver(activeDevice.address, sessionRoute)?.invoke(it) }
+            HuaweiRfcommResponseParser.parseAncState(framed)?.let { state ->
+                sessionRoute.validateAncState(state)?.let { validated ->
+                    currentAnc = validated
+                    currentAncIsCached = false
+                    sendAnc(validated)
+                }
+            }
+        }
     }
 
     private fun handleSmartAudioFreeClip2State(intent: Intent, senderPackage: String?) {
@@ -1772,6 +1858,8 @@ object HuaweiHfpController {
             HuaweiL2capAncController.disconnect(previousDevice)
         }
         if (newSession) {
+            smartAudioRelaySessionStartedAt = SystemClock.elapsedRealtime()
+            smartAudioRelayLastObservedAt = 0L
             bottomPopupSessionId = UUID.randomUUID().toString()
             FreeClipControlHost.reset()
             // elapsedRealtime can tie during rapid reconnect; keep the wire epoch strictly ordered.
@@ -3168,6 +3256,7 @@ object HuaweiHfpController {
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_SMART_AUDIO_FREECLIP2_RESULT)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_SMART_AUDIO_FREECLIP2_QUERY_RESULT)
             addHuaweiPodsAction(HuaweiPodsAction.ACTION_SMART_AUDIO_FREECLIP2_STATE)
+            addAction(SmartAudioBatteryRelayContract.ACTION)
         }, Context.RECEIVER_EXPORTED)
         receiverRegistered = true
         if (supportsRomWearAndBattery && !screenStateReceiverRegistered) {
@@ -3478,7 +3567,7 @@ object HuaweiHfpController {
                         HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED,
                     )
                 ) {
-                    add(RomIntegrationPolicy.VIVO_SYSTEMUI_PLUGIN_PACKAGE)
+                    add(RomIntegrationPolicy.SYSTEMUI_PACKAGE)
                 }
                 if (canonicalAction in setOf(
                         HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,

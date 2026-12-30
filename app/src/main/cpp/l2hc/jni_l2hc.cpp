@@ -253,3 +253,12 @@ Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSendHiechoAudioScene(
             reinterpret_cast<const uint8_t*>(raw), static_cast<uint8_t>(scene));
     return ok ? JNI_TRUE : JNI_FALSE;
 }
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jlong JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHidImuFrameCount(JNIEnv*, jclass) {
+    return static_cast<jlong>(l2hc::hvs_hid::frame_count());
+}
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jlong JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeHidImuAgeMs(JNIEnv*, jclass) {
+    return static_cast<jlong>(l2hc::hvs_hid::ms_since_last_frame());
+}
