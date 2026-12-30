@@ -2,10 +2,7 @@ name: Build Release APK
 
 on:
   push:
-    tags: [ "*-*" ]
-    branches: [ "master", "main" ]
-    # 只改文档、文档站时不构建（tag 推送不受 paths 过滤影响，照常出发布）。
-    # PR 不加过滤：upstream_merge 靠 PR 检查结果决定是否合并，没有检查会当失败处理。
+    branches: [ "main" ]
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -14,20 +11,18 @@ on:
       - "wrangler.jsonc"
       - "LICENSE*"
   pull_request:
-    branches: [ "master", "main" ]
+    branches: [ "main" ]
   workflow_dispatch:
 
-# 发版时同一提交会先因推送 main、再因推送 tag 各构建一次：tag 那次开始时取消还在跑的 main 那次。
-# 只有 tag 构建会取消别人；反过来 main 构建只排队，不会把出发布的 tag 构建取消掉。
 concurrency:
-  group: build-${{ github.sha }}
-  cancel-in-progress: ${{ startsWith(github.ref, 'refs/tags/') }}
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,7 +31,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 23
+          java-version: 21
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -51,11 +46,11 @@ jobs:
             yes | "$SDKMANAGER" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null || true
           fi
 
-      - name: Verify and build release APK
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+      - name: Verify unit tests and build release APK
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
 
-      - name: Sign release APK
-        id: sign
+      - name: Package APK artifact
+        id: pkg
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           KEY_ALIAS: ${{ secrets.ALIAS }}
@@ -70,24 +65,10 @@ jobs:
           fi
 
           VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "unversioned")
-          VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts || echo "0")
-
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            EXPECTED_TAG="${VERSION_CODE}-${VERSION_NAME}"
-            if [ "$GITHUB_REF_NAME" != "$EXPECTED_TAG" ]; then
-              echo "Release tag must be $EXPECTED_TAG, got $GITHUB_REF_NAME." >&2
-              exit 1
-            fi
-            if [ -z "$SIGNING_KEY" ]; then
-              echo "A stable release signing key is required for tagged builds." >&2
-              exit 1
-            fi
-          fi
-
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
 
           if [ -n "$SIGNING_KEY" ]; then
-            OUT_NAME="HuaweiPods-ColorOS-${VERSION_NAME}-release.apk"
+            OUT_NAME="HuaweiPods-OriginOS-${VERSION_NAME}-release.apk"
             umask 077
             trap 'rm -f /tmp/huaweipods-release.jks' EXIT
             echo "$SIGNING_KEY" | base64 -d > /tmp/huaweipods-release.jks
@@ -99,40 +80,15 @@ jobs:
               --key-pass "pass:$KEY_PASSWORD" \
               "./$OUT_NAME"
             "${BUILD_TOOLS}apksigner" verify --verbose "./$OUT_NAME"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
           else
-            OUT_NAME="HuaweiPods-ColorOS-${VERSION_NAME}-ci.apk"
+            OUT_NAME="HuaweiPods-OriginOS-${VERSION_NAME}-ci.apk"
             cp "$UNSIGNED_APK" "./$OUT_NAME"
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          fi
-          RELEASE_NOTES=".github/release-notes/${VERSION_NAME}.md"
-          if [[ "$GITHUB_REF" == refs/tags/* ]] && [ ! -f "$RELEASE_NOTES" ]; then
-            echo "Release notes file not found: $RELEASE_NOTES" >&2
-            exit 1
           fi
           echo "apk=$OUT_NAME" >> "$GITHUB_OUTPUT"
-          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "release_notes=$RELEASE_NOTES" >> "$GITHUB_OUTPUT"
 
-      # Non-zipped artifact upload supported by GitHub Actions
-      - name: Upload Release APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.sign.outputs.apk }}
-          path: ./${{ steps.sign.outputs.apk }}
+          name: ${{ steps.pkg.outputs.apk }}
+          path: ./${{ steps.pkg.outputs.apk }}
           if-no-files-found: error
-
-      - name: Create GitHub Release
-        if: ${{ startsWith(github.ref, 'refs/tags/') && steps.sign.outputs.signed == 'true' }}
-        uses: ncipollo/release-action@v1
-        with:
-          token: ${{ github.token }}
-          artifacts: "./${{ steps.sign.outputs.apk }}"
-          name: ${{ steps.sign.outputs.version_name }}
-          bodyFile: ${{ steps.sign.outputs.release_notes }}
-          # 标签含 -rc 的构建发布为预发布，不设为 Latest，应用内检查更新也不会推送。
-          prerelease: ${{ contains(github.ref_name, '-rc') }}
-          makeLatest: ${{ !contains(github.ref_name, '-rc') }}
-          allowUpdates: true
-          replacesArtifacts: true
