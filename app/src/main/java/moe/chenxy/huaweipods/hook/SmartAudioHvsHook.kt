@@ -18,6 +18,18 @@ import moe.chenxy.huaweipods.l2hc.HvsFrameStream
 import moe.chenxy.huaweipods.l2hc.SmartAudioHvsContract as C
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.sendIdentitySharingBroadcast
 
+internal object SmartAudioPreReadyReservationPolicy {
+    const val PRE_READY_RESERVATION_MS = 8_000L
+
+    fun onConnectRequested(nowMs: Long): Long = nowMs + PRE_READY_RESERVATION_MS
+
+    fun onStateChanged(state: Int, nowMs: Long): Long =
+        if (state > 0) nowMs + PRE_READY_RESERVATION_MS else 0L
+
+    fun isWanted(ready: Boolean, wantedUntilMs: Long, nowMs: Long): Boolean =
+        ready || (wantedUntilMs > 0L && nowMs < wantedUntilMs)
+}
+
 /** SmartAudio 2.0.8.343 integration. Only exposes the real Bluetooth renderer, never a fake AAM service. */
 internal object SmartAudioHvsHook : HookContext() {
     private const val TAG = "HuaweiPods-SmartHVS"
@@ -28,7 +40,7 @@ internal object SmartAudioHvsHook : HookContext() {
     private var spp: Any? = null
     private var sppMac: String? = null
     private var sppReady = false
-    private var sppWanted = false
+    private var sppWantedUntilMs = 0L
     private var sppEpoch = UUID.randomUUID().toString()
     private val splitter = HvsFrameStream()
     private var widget = WeakReference<Any>(null)
@@ -88,6 +100,7 @@ internal object SmartAudioHvsHook : HookContext() {
         }
         if (registered) context?.let { runCatching { it.unregisterReceiver(receiver) } }
         registered = false; statusAt = 0; statusAvailable = false
+        sppReady = false; sppWantedUntilMs = 0L
         txExecutor.shutdownNow(); context = null; spp = null
     }
     private val heartbeat = object : Runnable {
@@ -111,6 +124,7 @@ internal object SmartAudioHvsHook : HookContext() {
     }
     private fun publishLink() {
         val owner = spp
+        val now = SystemClock.elapsedRealtime()
         val ready = owner != null && runCatching {
             owner.javaClass.getMethod("L").invoke(owner) == true
         }.getOrDefault(false)
@@ -118,8 +132,12 @@ internal object SmartAudioHvsHook : HookContext() {
             sppReady = ready
             if (ready) { sppEpoch = UUID.randomUUID().toString(); splitter.reset() }
         }
+        if (ready || (sppWantedUntilMs > 0L && now >= sppWantedUntilMs)) {
+            sppWantedUntilMs = 0L
+        }
+        val wanted = SmartAudioPreReadyReservationPolicy.isWanted(ready, sppWantedUntilMs, now)
         if (sppMac != null) send(Intent(C.LINK).putExtra("mac", sppMac)
-            .putExtra("ready", ready).putExtra("wanted", sppWanted || ready).putExtra("epoch", sppEpoch))
+            .putExtra("ready", ready).putExtra("wanted", wanted).putExtra("epoch", sppEpoch))
     }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -172,23 +190,34 @@ internal object SmartAudioHvsHook : HookContext() {
                 if (spp !== owner || !C.matches(mac, sppMac)) {
                     sppEpoch = UUID.randomUUID().toString(); splitter.reset()
                 }
-                spp = owner; sppMac = mac; sppWanted = true; publishLink()
+                spp = owner
+                sppMac = mac
+                sppWantedUntilMs = SmartAudioPreReadyReservationPolicy.onConnectRequested(
+                    SystemClock.elapsedRealtime(),
+                )
+                publishLink()
                 Log.i(TAG, "Official SPP connection requested; claiming channel before ready")
             }
         }
         hookAfter(method(cls, "n")) {
             val owner = instance ?: return@hookAfter
-            main.post { if (spp === owner) { sppWanted = false; publishLink() } }
+            main.post { if (spp === owner) { sppWantedUntilMs = 0L; publishLink() } }
         }
         hookAfter(method(cls, "r0", Int::class.javaPrimitiveType!!)) {
             val owner = instance ?: return@hookAfter
             val mac = C.address(macGetter.invoke(owner) as? String) ?: return@hookAfter
-            val connecting = (args.firstOrNull() as? Int ?: 0) > 0
+            val state = args.firstOrNull() as? Int ?: 0
             main.post {
                 if (spp !== owner || !C.matches(mac, sppMac)) {
                     sppEpoch = UUID.randomUUID().toString(); splitter.reset()
                 }
-                spp = owner; sppMac = mac; sppWanted = sppWanted || connecting; publishLink()
+                spp = owner
+                sppMac = mac
+                sppWantedUntilMs = SmartAudioPreReadyReservationPolicy.onStateChanged(
+                    state = state,
+                    nowMs = SystemClock.elapsedRealtime(),
+                )
+                publishLink()
             }
         }
         hookBefore(method(cls, "p0", ByteArray::class.java)) {
